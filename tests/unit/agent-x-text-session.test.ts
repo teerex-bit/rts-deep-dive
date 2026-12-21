@@ -26,6 +26,52 @@ function fixture() {
   return { deps: { repository, provider, budget, actorClient, sources, governance, model: 'test-model', maxOutputTokens: 1000 }, provider, budget, settle, changeActor: () => { actorId = other; } };
 }
 describe('Agent X private text conversation', () => {
+  it('begins from authored source without invented participant turn; opening is idempotent', async()=>{
+    const f=fixture(),session=await createAgentXTextSession(f.deps);
+    if(session.kind!=='ready')throw new Error('Expected ready');
+    expect(await session.begin()).toMatchObject({kind:'success',text:'Guide reply'});
+    expect(await session.begin()).toMatchObject({kind:'success',text:'Guide reply'});
+    expect(f.provider.respond).toHaveBeenCalledTimes(1);
+    const opening=f.provider.respond.mock.calls[0][0];
+    expect(opening.input.every(x=>x.role==='developer')).toBe(true);
+    expect(opening.input.at(-1)?.content).toContain('Begin the active authored session');
+    expect(await session.send('Continue')).toMatchObject({kind:'success'});
+    expect(f.provider.respond.mock.calls[1][0].input.slice(-2)).toEqual([
+      {role:'assistant',content:'Guide reply'},{role:'user',content:'Continue'}
+    ]);
+    expect(f.budget.reserve).toHaveBeenCalledTimes(2);
+  });
+  it('voice prepare does not commit unheard guide text and rejects invalid chunk boundary',async()=>{
+    const f=fixture(),session=await createAgentXTextSession(f.deps);
+    if(session.kind!=='ready')throw new Error('Expected ready');
+    const reply=('First authored thought. '.repeat(12))+('Second authored thought. '.repeat(12));
+    f.provider.respond.mockResolvedValueOnce({kind:'success',text:reply,usage:{inputTokens:10,outputTokens:4}});
+    const voice=await session.prepareVoice({kind:'opening',inputId:'opening-1'});
+    if(voice.kind!=='prepared')throw new Error('Expected voice');
+    expect(voice.chunks.join('')).toBe(reply);
+    expect(voice.chunks.length).toBeGreaterThan(1);
+    expect(await session.send('Continue')).toEqual({kind:'busy'});
+    await expect(session.commitVoiceDelivery({turnId:voice.turnId,state:'interrupted',deliveredText:reply.slice(0,1),undeliveredText:reply.slice(1)})).rejects.toThrow('boundary');
+    await session.commitVoiceDelivery({turnId:voice.turnId,state:'interrupted',deliveredText:voice.chunks[0],undeliveredText:voice.chunks.slice(1).join('')});
+    expect(await session.send('Explain that')).toMatchObject({kind:'success'});
+    const next=f.provider.respond.mock.calls[1][0];
+    expect(next.input.slice(-4)).toEqual([
+      {role:'assistant',content:voice.chunks[0]},
+      {role:'developer',content:expect.stringContaining('UNSPOKEN candidate text')},
+      {role:'assistant',content:voice.chunks.slice(1).join('')},
+      {role:'user',content:'Explain that'},
+    ]);
+    // The generated remainder is labelled application-only, not silently inserted into heard history.
+    expect(next.input.some(x=>x.role==='assistant'&&x.content===reply)).toBe(false);
+  });
+  it('voice delivery rejects owner change; only committed chunks enter history',async()=>{
+    const f=fixture(),session=await createAgentXTextSession(f.deps);
+    if(session.kind!=='ready')throw new Error('Expected ready');
+    const voice=await session.prepareVoice({kind:'participant',inputId:'s1',transcript:'Hello'});
+    if(voice.kind!=='prepared')throw new Error('Expected voice');
+    f.changeActor();
+    await expect(session.commitVoiceDelivery({turnId:voice.turnId,state:'complete',deliveredText:voice.text,undeliveredText:''})).rejects.toThrow('another participant');
+  });
   it('uses the authenticated active script and exact governing sources with separate role history', async () => {
     const f = fixture();
     const session = await createAgentXTextSession(f.deps);

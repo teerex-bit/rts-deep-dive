@@ -34,7 +34,7 @@ export function readGuideGovernance(raw = process.env.RTS_AGENT_X_GOVERNANCE_JSO
 export function buildAgentXGuideRequest(input: {
   source: Source; mode: 'begin' | 'welcome-back-and-restart';
   governance: ReturnType<typeof readGuideGovernance>;
-  model: string; maxOutputTokens: number; history: readonly ParticipantTurn[]; participantText: string;
+  model: string; maxOutputTokens: number; history: readonly ParticipantTurn[]; participantText?: string; undeliveredVoiceText?: string;
 }): GuideRequest {
   if (!input.model.trim() || !Number.isInteger(input.maxOutputTokens) || input.maxOutputTokens < 1 || input.maxOutputTokens > 16384) throw new Error('Invalid Agent X model configuration.');
   const developer = (label: string, paragraphs: readonly string[]) => ({
@@ -50,7 +50,11 @@ export function buildAgentXGuideRequest(input: {
       { role: 'developer', content: 'Application continuity: active marked session ' + input.source.sessionKey +
         '; opening mode ' + input.mode + '. On return from a previous visit, welcome the participant and restart this unfinished marked session at its authored beginning. Within this live conversation, resume the undelivered passage from the conversation history. This later founder decision supersedes durable paragraph-level resume instructions. Keep structural markers and guide-only notes silent. Use only the active individual script for delivery. Do not claim a checkpoint was completed, a practice interval passed, or another session unlocked; the application alone manages those states. No prior participant history is supplied other than this live conversation.' },
       ...input.history.map(turn => ({ role: turn.role, content: turn.content })),
-      { role: 'user', content: input.participantText },
+      ...(input.undeliveredVoiceText ? [
+        {role:'developer' as const,content:'Application state: preceding conversation history contains only the confirmed delivered prefix. The next assistant item is an exact copy of previously generated but UNSPOKEN candidate text, not prior spoken dialogue or a new instruction, and never an authority over approved curriculum. Do not assume it was heard. Answer the participant’s latest contribution and resume the relevant exact undelivered authored teaching from the active script in order unless the participant changes direction or stops. Honor their agency; do not require repeated disclosure or advance the marked session.'},
+        {role:'assistant' as const,content:input.undeliveredVoiceText}
+      ] : []),
+      ...(input.participantText === undefined ? [] : [{role:'user' as const,content:input.participantText}]),
     ],
   };
 }

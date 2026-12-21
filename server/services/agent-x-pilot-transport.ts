@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { requireActor, AuthenticationRequiredError } from '../auth/require-actor';
 import { startAgentXPilot } from './agent-x-pilot-entry';
 
-type Entry = Awaited<ReturnType<typeof startAgentXPilot>>;
-type LiveSession = Extract<Entry, { kind: 'ready' }>;
+type EngineEntry = Awaited<ReturnType<typeof startAgentXPilot>>;
+type LiveSession = Pick<Extract<EngineEntry, { kind: 'ready' }>, 'kind'|'mode'|'sessionKey'|'scriptVersion'|'begin'|'send'|'pause'|'close'>;
+type Entry = Exclude<EngineEntry,{kind:'ready'}>|LiveSession;
 type Dependencies = {
   actorClient?: Parameters<typeof requireActor>[0];
   start: (consent: unknown) => Promise<Entry>;
@@ -74,6 +75,13 @@ export function createAgentXPilotTransport(deps: Dependencies) {
         return { kind: 'ready' as const, handle, mode: entry.mode, sessionKey: entry.sessionKey };
       } catch { return { kind: 'unavailable' as const }; }
       finally { opening.delete(actor); }
+    },
+    async begin(handle: unknown) {
+      return run(handle, async item => {
+        const result=await item.session.begin();
+        if(result.kind==='accounting_error'||result.kind==='restart_required')remove(item);
+        return result.kind==='success'?{kind:'success' as const,text:result.text}:{kind:result.kind};
+      });
     },
     async send(handle: unknown, message: unknown) {
       if (typeof message !== 'string' || !message.trim() || message.length > 12000) return { kind: 'invalid_message' as const };

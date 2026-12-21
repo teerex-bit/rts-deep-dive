@@ -1,6 +1,9 @@
 import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
 import { requireActor } from '../auth/require-actor';
 import { buildAgentXGuideRequest, openAiAgentXGuideProvider, readGuideGovernance, type AgentXGuideProvider, type GuideResult } from '../ai/agent-x-guide';
+import { appendAuthoredOpening } from '../ai/agent-x-guide-opening';
+import { splitVoiceChunks } from './agent-x-voice-chunks';
 import { configuredAgentXRepository, openAgentXSession, type AgentXActorClient, type AgentXSessionRepository } from './agent-x-session-service';
 
 type BudgetReservation = { settle(result: { kind: GuideResult['kind']; usage: { inputTokens: number; outputTokens: number } | null }): Promise<void> };
@@ -9,10 +12,13 @@ type Dependencies = {
   repository?: AgentXSessionRepository; actorClient?: AgentXActorClient; sources?: string; governance?: string;
   model: string; maxOutputTokens: number; budget: PilotBudget; provider?: AgentXGuideProvider;
 };
+type GuideEvent = {kind:'opening';inputId:string}|{kind:'participant';inputId:string;transcript:string};
+type VoiceCommit = {turnId:string;state:'complete'|'interrupted';deliveredText:string;undeliveredText:string};
+type PendingVoice = {turnId:string;event:GuideEvent;text:string;chunks:string[]};
+type Failure = {kind:'busy'|'budget_blocked'|'accounting_error'|'context_limit'|'opening_not_available'|'restart_required'};
 
-// This is a server-side, per-live-session engine, not a browser transport.
-// It intentionally keeps conversation data only in memory and never writes
-// transcript, model-derived completion, or paragraph progress to the database.
+// Isolated integration draft against actual pilot engine. Existing text send contract retained.
+// Coaching history and speech-delivery tracking remain process local, never durable lesson completion.
 export async function createAgentXTextSession(deps: Dependencies) {
   const governance = readGuideGovernance(deps.governance);
   const repository = deps.repository ?? configuredAgentXRepository();
@@ -23,6 +29,8 @@ export async function createAgentXTextSession(deps: Dependencies) {
   const provider = deps.provider ?? openAiAgentXGuideProvider();
   const history: { role: 'user' | 'assistant'; content: string }[] = [];
   let active = true, busy = false;
+  let openingBegun = false, textOpening: Extract<GuideResult,{kind:'success'}>|null = null;
+  let pendingVoice: PendingVoice|null = null, undeliveredVoiceText = '';
 
   async function verifyActive() {
     const actor = await requireActor(deps.actorClient);
@@ -30,33 +38,97 @@ export async function createAgentXTextSession(deps: Dependencies) {
     const current = await repository.get(actorId, key);
     if (!active || current?.state !== 'active' || current.revision !== checkpoint.revision) throw new Error('Agent X session is no longer active.');
   }
-  function close() { active = false; history.length = 0; }
+  function close() { active = false; history.length = 0; textOpening=null; pendingVoice=null; undeliveredVoiceText=''; }
+
+  async function generate(event:GuideEvent):Promise<GuideResult|Failure> {
+    await verifyActive();
+    const transcript=event.kind==='participant'?event.transcript:undefined;
+    if (transcript!==undefined && (typeof transcript !== 'string' || !transcript.trim() || transcript.length > 12000)) throw new Error('Invalid participant message.');
+    if (history.reduce((n, item) => n + item.content.length, (transcript?.length??0)+undeliveredVoiceText.length) > 100000) return { kind: 'context_limit' };
+    const requestBase = buildAgentXGuideRequest({ source, mode, governance, model: deps.model, maxOutputTokens: deps.maxOutputTokens,
+      history, participantText:transcript, undeliveredVoiceText });
+    const request = event.kind==='opening'?appendAuthoredOpening(requestBase):requestBase;
+    const reservation = await deps.budget.reserve({ actorId, model: request.model, inputBytes: Buffer.byteLength(JSON.stringify(request)), maxOutputTokens: request.max_output_tokens });
+    if (!reservation) return { kind: 'budget_blocked' };
+    let result: GuideResult;
+    try { result = await provider.respond(request); } catch { result = { kind: 'provider_error' }; }
+    // Failed/unknown transport must not be treated as free.
+    try { await reservation.settle({ kind: result.kind, usage: result.kind === 'success' ? result.usage : null }); }
+    catch { close(); return { kind: 'accounting_error' }; }
+    await verifyActive();
+    return result;
+  }
+  function record(event:GuideEvent,delivered:string,undelivered:string) {
+    if(event.kind==='participant') history.push({role:'user',content:event.transcript});
+    if(delivered) history.push({role:'assistant',content:delivered});
+    undeliveredVoiceText=undelivered;
+  }
 
   return {
     kind: 'ready' as const, mode, sessionKey: source.sessionKey, scriptVersion: source.scriptVersion,
-    async send(participantText: string): Promise<GuideResult | { kind: 'busy' | 'budget_blocked' | 'accounting_error' | 'context_limit' }> {
-      if (typeof participantText !== 'string' || !participantText.trim() || participantText.length > 12000) throw new Error('Invalid participant message.');
-      if (busy) return { kind: 'busy' };
-      busy = true;
+    async begin():Promise<GuideResult|Failure> {
+      if(busy||pendingVoice) return {kind:'busy'};
+      busy=true;
       try {
         await verifyActive();
-        if (history.reduce((n, item) => n + item.content.length, participantText.length) > 100000) return { kind: 'context_limit' };
-        const request = buildAgentXGuideRequest({ source, mode, governance, model: deps.model, maxOutputTokens: deps.maxOutputTokens, history, participantText });
-        const reservation = await deps.budget.reserve({ actorId, model: request.model, inputBytes: Buffer.byteLength(JSON.stringify(request)), maxOutputTokens: request.max_output_tokens });
-        if (!reservation) return { kind: 'budget_blocked' };
-        let result: GuideResult;
-        try { result = await provider.respond(request); } catch { result = { kind: 'provider_error' }; }
-        // A failed/unknown transport must not be treated as free; the
-        // budget authority decides whether to retain the reservation.
-        try { await reservation.settle({ kind: result.kind, usage: result.kind === 'success' ? result.usage : null }); }
-        catch { close(); return { kind: 'accounting_error' }; }
-        await verifyActive();
-        if (result.kind === 'success') history.push({ role: 'user', content: participantText }, { role: 'assistant', content: result.text });
+        if(textOpening) return textOpening;
+        if(openingBegun||history.length) return {kind:'opening_not_available'};
+        const event:GuideEvent={kind:'opening',inputId:'application-opening'};
+        const result=await generate(event);
+        if(result.kind==='provider_error'||result.kind==='timeout') {close();return {kind:'restart_required'};}
+        if(result.kind==='success') {
+          openingBegun=true;
+          record(event,result.text,'');
+          textOpening=result;
+        }
+        return result;
+      } finally {busy=false;}
+    },
+    async send(participantText: string): Promise<GuideResult|Failure> {
+      if (typeof participantText !== 'string' || !participantText.trim() || participantText.length > 12000) throw new Error('Invalid participant message.');
+      if (busy||pendingVoice) return { kind: 'busy' };
+      busy = true;
+      try {
+        const event:GuideEvent={kind:'participant',inputId:'typed',transcript:participantText};
+        const result=await generate(event);
+        if (result.kind === 'success') record(event,result.text,'');
         return result;
       } finally { busy = false; }
     },
+    async prepareVoice(event:GuideEvent) {
+      if(busy||pendingVoice)return {kind:'busy' as const};
+      busy=true;
+      try {
+        if(event.kind==='opening'&&(openingBegun||history.length))return {kind:'opening_not_available' as const};
+        const result=await generate(event);
+        if(result.kind==='provider_error'||result.kind==='timeout'){close();return {kind:'restart_required' as const};}
+        if(result.kind!=='success')return {kind:result.kind};
+        if(event.kind==='opening')openingBegun=true;
+        const turnId=randomUUID(), chunks=splitVoiceChunks(result.text);
+        pendingVoice={turnId,event,text:result.text,chunks};
+        return {kind:'prepared' as const,turnId,text:result.text,chunks:[...chunks]};
+      }finally{busy=false;}
+    },
+    async commitVoiceDelivery(delivery:VoiceCommit) {
+      if(busy)throw new Error('Guide busy.');
+      busy=true;
+      try {
+        await verifyActive();
+        const turn=pendingVoice;
+        if(!turn||turn.turnId!==delivery.turnId||(delivery.state!=='complete'&&delivery.state!=='interrupted')||
+           delivery.deliveredText+delivery.undeliveredText!==turn.text||
+           (delivery.state==='complete'&&delivery.undeliveredText!==''))
+          throw new Error('Invalid voice delivery.');
+        const prefixes=new Set(['']);
+        let prefix='';
+        for(const chunk of turn.chunks){prefix+=chunk;prefixes.add(prefix);}
+        if(!prefixes.has(delivery.deliveredText))throw new Error('Unverified delivery boundary.');
+        record(turn.event,delivery.deliveredText,delivery.undeliveredText);
+        pendingVoice=null;
+      }finally{busy=false;}
+    },
     async pause() {
-      if (busy) return { kind: 'busy' as const };
+      if (busy||pendingVoice) return { kind: 'busy' as const };
       busy = true;
       try {
         await verifyActive();

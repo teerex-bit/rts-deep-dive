@@ -4,6 +4,7 @@ import { createAgentXPilotTransport } from '../../server/services/agent-x-pilot-
 const A='00000000-0000-4000-8000-000000000001', B='00000000-0000-4000-8000-000000000002';
 function live() {
   return {kind:'ready' as const,mode:'begin' as const,sessionKey:'introduction' as const,scriptVersion:'fixture',
+    begin:vi.fn(async () => ({kind:'success' as const,text:'Authored opening',usage:{inputTokens:3,outputTokens:4}})),
     send:vi.fn(async (_text:string) => ({kind:'success' as const,text:'Guide reply',usage:{inputTokens:3,outputTokens:4}})),
     pause:vi.fn(async () => ({kind:'paused' as const})),close:vi.fn()};
 }
@@ -21,6 +22,16 @@ async function open(f:ReturnType<typeof fixture>) {
   return result.handle;
 }
 describe('private pilot transport',()=>{
+  it('routes the guide-owned opening through the verified session without participant text or usage',async()=>{
+    const f=fixture();const handle=await open(f);
+    f.setActor(B);
+    expect(await f.transport.begin(handle)).toEqual({kind:'restart_required'});
+    expect(f.sessions[0].begin).not.toHaveBeenCalled();
+    f.setActor(A);
+    expect(await f.transport.begin(handle)).toEqual({kind:'success',text:'Authored opening'});
+    expect(f.sessions[0].begin).toHaveBeenCalledOnce();
+    expect(f.sessions[0].send).not.toHaveBeenCalled();
+  });
   it('isolates two participants and returns no source data or provider usage',async()=>{
     const f=fixture();const a=await open(f);
     f.setActor(B);const b=await open(f);
