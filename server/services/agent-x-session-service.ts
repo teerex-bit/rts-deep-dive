@@ -4,25 +4,25 @@ import { resolveApprovedAgentXSession } from '../ai/agent-x-approved-source';
 import { requireActor } from '../auth/require-actor';
 import { agentXCheckpointRepository } from '../data/agent-x-checkpoint-repository';
 
-type Repository = ReturnType<typeof agentXCheckpointRepository>;
-type ActorClient = Parameters<typeof requireActor>[0];
+export type AgentXSessionRepository = ReturnType<typeof agentXCheckpointRepository>;
+export type AgentXActorClient = Parameters<typeof requireActor>[0];
 type Source = ReturnType<typeof resolveApprovedAgentXSession>;
-type Checkpoint = NonNullable<Awaited<ReturnType<Repository['get']>>>;
+type Checkpoint = NonNullable<Awaited<ReturnType<AgentXSessionRepository['get']>>>;
 type Dependencies = Readonly<{
-  repository?: Repository;
-  actorClient?: ActorClient;
+  repository?: AgentXSessionRepository;
+  actorClient?: AgentXActorClient;
   sources?: string;
   now?: () => number;
 }>;
 type Opening =
-  | { kind: 'ready'; mode: 'begin' | 'welcome-back-and-restart'; source: Source; checkpoint: Checkpoint }
+  | { kind: 'ready'; mode: 'begin' | 'welcome-back-and-restart'; source: Source; checkpoint: Checkpoint; actorId: string }
   | { kind: 'practice_pending'; after: Source['sessionKey']; unlockAt: string | null }
   | { kind: 'complete' }
   | { kind: 'conflict' };
 
 const dayMs = 24 * 60 * 60 * 1000;
 let sharedPool: pg.Pool | undefined;
-function configuredRepository(): Repository {
+export function configuredAgentXRepository(): AgentXSessionRepository {
   const connectionString = process.env.RTS_DATABASE_URL ?? process.env.DATABASE_URL
     ?? (process.env.RTS_TEST_MODE === '1' ? process.env.TEST_DATABASE_URL : undefined);
   if (!connectionString) throw new Error('Agent X checkpoint database is unavailable.');
@@ -35,7 +35,7 @@ function configuredRepository(): Repository {
 // The caller must keep returned source content on the server.
 export async function openAgentXSession(dependencies: Dependencies = {}): Promise<Opening> {
   const actor = await requireActor(dependencies.actorClient);
-  const repository = dependencies.repository ?? configuredRepository();
+  const repository = dependencies.repository ?? configuredAgentXRepository();
   const now = dependencies.now ?? Date.now;
   for (const session of agentXSessions) {
     const source = resolveApprovedAgentXSession(session.key, dependencies.sources);
@@ -56,11 +56,11 @@ export async function openAgentXSession(dependencies: Dependencies = {}): Promis
       continue;
     }
     if (checkpoint?.state === 'active') {
-      return { kind: 'ready', mode: 'welcome-back-and-restart', source, checkpoint };
+      return { kind: 'ready', mode: 'welcome-back-and-restart', source, checkpoint, actorId: actor.id };
     }
     const opened = await repository.save(actor.id, { ...key, expectedRevision: checkpoint?.revision ?? 0, state: 'active' });
     if (!opened) return { kind: 'conflict' };
-    return { kind: 'ready', mode: checkpoint ? 'welcome-back-and-restart' : 'begin', source, checkpoint: opened };
+    return { kind: 'ready', mode: checkpoint ? 'welcome-back-and-restart' : 'begin', source, checkpoint: opened, actorId: actor.id };
   }
   return { kind: 'complete' };
 }

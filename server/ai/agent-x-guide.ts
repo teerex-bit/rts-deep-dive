@@ -1,0 +1,91 @@
+import { sourceDigest, resolveApprovedAgentXSession } from './agent-x-approved-source';
+
+type Source = ReturnType<typeof resolveApprovedAgentXSession>;
+type Snapshot = { documentId: string; revision: string; sha256: string; paragraphs: string[] };
+const governanceKeys = ['standard','knowledge','alignment'] as const;
+type GovernanceKey = typeof governanceKeys[number];
+type ParticipantTurn = { role: 'user' | 'assistant'; content: string };
+export type GuideRequest = { model: string; store: false; max_output_tokens: number;
+  input: { role: 'developer' | 'user' | 'assistant'; content: string }[] };
+export type GuideResult =
+  | { kind: 'success'; text: string; usage: { inputTokens: number; outputTokens: number } | null }
+  | { kind: 'unavailable' | 'provider_error' | 'incomplete' | 'refusal' | 'timeout' };
+export interface AgentXGuideProvider { respond(request: GuideRequest): Promise<GuideResult> }
+
+export function readGuideGovernance(raw = process.env.RTS_AGENT_X_GOVERNANCE_JSON) {
+  const fail = () => new Error('Agent X governing sources are unavailable or invalid.');
+  if (!raw) throw fail();
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw fail(); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length !== governanceKeys.length) throw fail();
+  const values = parsed as Record<string, Partial<Snapshot>>;
+  const seen = new Set<string>();
+  for (const key of governanceKeys) {
+    const source = values[key];
+    if (!source || typeof source.documentId !== 'string' || !source.documentId.trim() || seen.has(source.documentId)
+      || typeof source.revision !== 'string' || !source.revision.trim() || !Array.isArray(source.paragraphs)
+      || !source.paragraphs.every(p => typeof p === 'string') || !source.paragraphs.some(p => p.trim())
+      || source.sha256 !== sourceDigest(source.paragraphs)) throw fail();
+    seen.add(source.documentId);
+  }
+  return values as Record<GovernanceKey, Snapshot>;
+}
+
+export function buildAgentXGuideRequest(input: {
+  source: Source; mode: 'begin' | 'welcome-back-and-restart';
+  governance: ReturnType<typeof readGuideGovernance>;
+  model: string; maxOutputTokens: number; history: readonly ParticipantTurn[]; participantText: string;
+}): GuideRequest {
+  if (!input.model.trim() || !Number.isInteger(input.maxOutputTokens) || input.maxOutputTokens < 1 || input.maxOutputTokens > 16384) throw new Error('Invalid Agent X model configuration.');
+  const developer = (label: string, paragraphs: readonly string[]) => ({
+    role: 'developer' as const, content: '[' + label + ']\n' + paragraphs.join('\n'),
+  });
+  return {
+    model: input.model, store: false, max_output_tokens: input.maxOutputTokens,
+    input: [
+      developer('AGENT GOVERNING STANDARD', input.governance.standard.paragraphs),
+      developer('AGENT KNOWLEDGE BASE', input.governance.knowledge.paragraphs),
+      developer('COMBINED CURRICULUM — ALIGNMENT ONLY; DO NOT DELIVER FROM THIS SOURCE', input.governance.alignment.paragraphs),
+      developer('ACTIVE INDIVIDUAL GUIDED SCRIPT', input.source.paragraphs),
+      { role: 'developer', content: 'Application continuity: active marked session ' + input.source.sessionKey +
+        '; opening mode ' + input.mode + '. On return from a previous visit, welcome the participant and restart this unfinished marked session at its authored beginning. Within this live conversation, resume the undelivered passage from the conversation history. This later founder decision supersedes durable paragraph-level resume instructions. Keep structural markers and guide-only notes silent. Use only the active individual script for delivery. Do not claim a checkpoint was completed, a practice interval passed, or another session unlocked; the application alone manages those states. No prior participant history is supplied other than this live conversation.' },
+      ...input.history.map(turn => ({ role: turn.role, content: turn.content })),
+      { role: 'user', content: input.participantText },
+    ],
+  };
+}
+
+// Real Responses API transport, explicitly disabled outside an authorized
+// development environment. No fallback model, no stored provider conversation.
+export function openAiAgentXGuideProvider(options: { apiKey?: string; enabled?: boolean; fetch?: typeof fetch; timeoutMs?: number } = {}): AgentXGuideProvider {
+  const apiKey = options.apiKey ?? process.env.OPENAI_API_KEY;
+  const enabled = options.enabled ?? process.env.RTS_AGENT_X_LIVE_MODEL_ENABLED === '1';
+  const request = options.fetch ?? fetch;
+  return {
+    async respond(payload) {
+      if (!enabled || !apiKey || process.env.VERCEL_ENV === 'production') return { kind: 'unavailable' };
+      try {
+        const response = await request('https://api.openai.com/v1/responses', {
+          method: 'POST', signal: AbortSignal.timeout(options.timeoutMs ?? 90_000),
+          headers: { authorization: 'Bearer ' + apiKey, 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!response.ok) return { kind: 'provider_error' };
+        const data = await response.json() as { status?: string; output?: { type?: string; role?: string; content?: { type?: string; text?: string }[] }[];
+          usage?: { input_tokens?: number; output_tokens?: number } };
+        if (data.status === 'incomplete') return { kind: 'incomplete' };
+        if (data.status !== 'completed' || !Array.isArray(data.output)) return { kind: 'provider_error' };
+        const parts = data.output.filter(item => item.type === 'message' && item.role === 'assistant').flatMap(item => item.content ?? []);
+        if (parts.some(part => part.type === 'refusal')) return { kind: 'refusal' };
+        const text = parts.filter(part => part.type === 'output_text' && typeof part.text === 'string').map(part => part.text).join('\n');
+        if (!text.trim()) return { kind: 'provider_error' };
+        const inTokens = data.usage?.input_tokens, outTokens = data.usage?.output_tokens;
+        const usage = typeof inTokens === 'number' && typeof outTokens === 'number' && Number.isSafeInteger(inTokens) && Number.isSafeInteger(outTokens) && inTokens >= 0 && outTokens >= 0
+          ? { inputTokens: inTokens, outputTokens: outTokens } : null;
+        return { kind: 'success', text, usage };
+      } catch (error) {
+        return { kind: error instanceof Error && ['TimeoutError','AbortError'].includes(error.name) ? 'timeout' : 'provider_error' };
+      }
+    },
+  };
+}
