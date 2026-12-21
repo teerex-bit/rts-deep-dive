@@ -1,0 +1,53 @@
+name: Agent X app pilot baseline
+on:
+  push:
+    branches:
+      - work/agent-x-app-pilot-20261221
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  certify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CI: 'true'
+      RTS_TEST_MODE: '1'
+      SUPABASE_PROJECT_ID: rts-phase1-prototype
+      SUPABASE_URL: http://127.0.0.1:54321
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+      AI_TEST_ADAPTER: fake
+      REVIEW_TEST_ACCESS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record clean candidate
+        run: |
+          git status --short --branch
+          git log -1 --oneline
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx supabase start --workdir .
+      - name: Load local Supabase credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          status_env="$(mktemp)"
+          trap 'rm -f "$status_env"' EXIT
+          npx supabase status --workdir . -o env > "$status_env"
+          set -a
+          source "$status_env"
+          set +a
+          test -n "${ANON_KEY:-}"
+          test -n "${SERVICE_ROLE_KEY:-}"
+          printf 'SUPABASE_ANON_KEY=%s\n' "$ANON_KEY" >> "$GITHUB_ENV"
+          printf 'SUPABASE_SECRET_KEY=%s\n' "$SERVICE_ROLE_KEY" >> "$GITHUB_ENV"
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:all
+      - run: npm run build
+      - name: Stop local Supabase
+        if: always()
+        run: npx supabase stop --workdir . --no-backup
