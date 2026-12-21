@@ -42,7 +42,7 @@ export function createAgentXPilotTransport(deps: Dependencies) {
     if (typeof handle !== 'string') return { kind: 'restart_required' as const };
     const item = held.get(handle);
     if (!item || item.actorId !== actor) return { kind: 'restart_required' as const };
-    if (item.busy) return { kind: 'busy' as const };
+    if (item.busy || opening.has(actor)) return { kind: 'busy' as const };
     item.busy = true;
     try {
       const result = await action(item);
