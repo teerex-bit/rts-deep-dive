@@ -1,0 +1,66 @@
+import pg from 'pg';
+import { agentXSessions } from '../../domain/agent-x-sessions';
+import { resolveApprovedAgentXSession } from '../ai/agent-x-approved-source';
+import { requireActor } from '../auth/require-actor';
+import { agentXCheckpointRepository } from '../data/agent-x-checkpoint-repository';
+
+type Repository = ReturnType<typeof agentXCheckpointRepository>;
+type ActorClient = Parameters<typeof requireActor>[0];
+type Source = ReturnType<typeof resolveApprovedAgentXSession>;
+type Checkpoint = NonNullable<Awaited<ReturnType<Repository['get']>>>;
+type Dependencies = Readonly<{
+  repository?: Repository;
+  actorClient?: ActorClient;
+  sources?: string;
+  now?: () => number;
+}>;
+type Opening =
+  | { kind: 'ready'; mode: 'begin' | 'welcome-back-and-restart'; source: Source; checkpoint: Checkpoint }
+  | { kind: 'practice_pending'; after: Source['sessionKey']; unlockAt: string | null }
+  | { kind: 'complete' }
+  | { kind: 'conflict' };
+
+const dayMs = 24 * 60 * 60 * 1000;
+let sharedPool: pg.Pool | undefined;
+function configuredRepository(): Repository {
+  const connectionString = process.env.RTS_DATABASE_URL ?? process.env.DATABASE_URL
+    ?? (process.env.RTS_TEST_MODE === '1' ? process.env.TEST_DATABASE_URL : undefined);
+  if (!connectionString) throw new Error('Agent X checkpoint database is unavailable.');
+  sharedPool ??= new pg.Pool({ connectionString });
+  return agentXCheckpointRepository(sharedPool);
+}
+
+// Internal authenticated orchestration. No browser-provided actor, lesson,
+// script version, paragraph cursor, completion flag or transcript is accepted.
+// The caller must keep returned source content on the server.
+export async function openAgentXSession(dependencies: Dependencies = {}): Promise<Opening> {
+  const actor = await requireActor(dependencies.actorClient);
+  const repository = dependencies.repository ?? configuredRepository();
+  const now = dependencies.now ?? Date.now;
+  for (const session of agentXSessions) {
+    const source = resolveApprovedAgentXSession(session.key, dependencies.sources);
+    const key = { sessionKey: source.sessionKey, scriptVersion: source.scriptVersion };
+    const checkpoint = await repository.get(actor.id, key);
+    if (checkpoint?.state === 'completed') {
+      if (source.practiceAfter === '24h') {
+        if (!checkpoint.completedAt) throw new Error('Agent X completion timestamp is missing.');
+        const unlockAt = checkpoint.completedAt.getTime() + dayMs;
+        if (now() < unlockAt) return { kind: 'practice_pending', after: source.sessionKey, unlockAt: new Date(unlockAt).toISOString() };
+      }
+      // See God Clearly specifies "over the next few days" but provides no
+      // precise application unlock interval. Do not guess one or silently skip
+      // the authored practice. Resolve this with the founder before live release.
+      if (source.practiceAfter === 'authored-practice') {
+        return { kind: 'practice_pending', after: source.sessionKey, unlockAt: null };
+      }
+      continue;
+    }
+    if (checkpoint?.state === 'active') {
+      return { kind: 'ready', mode: 'welcome-back-and-restart', source, checkpoint };
+    }
+    const opened = await repository.save(actor.id, { ...key, expectedRevision: checkpoint?.revision ?? 0, state: 'active' });
+    if (!opened) return { kind: 'conflict' };
+    return { kind: 'ready', mode: checkpoint ? 'welcome-back-and-restart' : 'begin', source, checkpoint: opened };
+  }
+  return { kind: 'complete' };
+}
