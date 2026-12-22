@@ -12,7 +12,7 @@ export function pcmWav(parts){
   const wav=Buffer.alloc(44+data.length);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVE',8);wav.write('fmt ',12);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(24000,24);wav.writeUInt32LE(48000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(data.length,40);data.copy(wav,44);return wav;
 }
 // The Live API has no audio-done event. Capture until its transcript matches,
-// wait a bounded tail, then close. The independent transcription gate in
+// wait for a bounded quiet tail in the audio stream, then close. The independent transcription gate in
 // the renderer is authoritative for the actual captured WAV, not this match.
 export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=1500,setTimer=setTimeout,clearTimer=clearTimeout}){
   if(typeof text!=='string'||!text.trim()||text.length>300) return Promise.reject(Error('Invalid text.'));
@@ -36,9 +36,16 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
         if(!finished&&!closing)silenceTimer=setTimer(feedSilence,100);
       }catch(e){finish(e);}
     }
+    // Text-delta arrival and audio-delta arrival are not synchronized.
+    // Only close after matched text AND a full quiet tail since the last
+    // audio or transcript event. Never mark a partial WAV as complete.
+    function armQuietTail(){
+      clearTimer(tail);
+      if(!finished&&!closing&&total>0&&match(text,transcript))tail=setTimer(close,tailMs);
+    }
     function close(){
       if(finished||closing)return;
-      closing=true;clearTimer(silenceTimer);
+      closing=true;clearTimer(silenceTimer);clearTimer(tail);
       try{socket.send(JSON.stringify({type:'session.close'}));drain=setTimer(()=>finish(Error('Live close not acknowledged')),3000);}catch(e){finish(e);}
     }
     function event(raw,binary){
@@ -53,11 +60,10 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
         if(typeof e.delta!=='string'||e.delta.length>150000)return finish(Error('Invalid audio frame'));
         const pcm=Buffer.from(e.delta,'base64');
         if(!pcm.length||pcm.length%2||total+pcm.length>1_700_000)return finish(Error('Audio bound'));
-        parts.push(pcm);total+=pcm.length;
+        parts.push(pcm);total+=pcm.length;armQuietTail();
       }else if(e.type==='session.output_transcript.delta'){
         if(typeof e.delta!=='string'||transcript.length+e.delta.length>2000)return finish(Error('Invalid transcript'));
-        transcript+=e.delta;clearTimer(tail);
-        if(match(text,transcript))tail=setTimer(close,tailMs);
+        transcript+=e.delta;armQuietTail();
       }
     }
     try{
@@ -67,4 +73,5 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
     }catch(e){finish(e);}
   });
 }
+
 
