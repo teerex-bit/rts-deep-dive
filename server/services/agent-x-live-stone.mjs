@@ -67,7 +67,10 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
       }
     }
     try{
-      socket=connect();deadline=setTimer(()=>finish(Error('Live speech timeout')),timeoutMs);
+      socket=connect();deadline=setTimer(()=>{
+        const why=closing?'close acknowledgment':!started?'session not started':!total?'no audio':!transcript?'no transcript':!match(text,transcript)?'transcript mismatch':'stream not quiet';
+        finish(Error('Live speech timeout: '+why));
+      },timeoutMs);
       socket.on('open',()=>{if(!finished)try{socket.send(JSON.stringify(stoneSession(text)));}catch(e){finish(e);}});
       socket.on('message',event);socket.on('error',()=>finish(Error('Live socket failed')));socket.on('close',()=>finish(Error('Live socket closed')));
     }catch(e){finish(e);}

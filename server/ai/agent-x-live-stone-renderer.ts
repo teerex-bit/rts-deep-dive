@@ -6,6 +6,33 @@ import type { VoiceDependencies } from '../services/agent-x-voice/private-voice-
 
 // Candidate only. Keep independent speech verification and the guide's
 // playback acknowledgements; don't substitute provider captions for proof.
+// Only fixed diagnostic labels cross the logging boundary. Never log raw
+// error strings, provider frames, guide text, or transcripts.
+function captureFailureStage(error:unknown):string{
+  const detail=error instanceof Error?error.message:'';
+  switch(detail){
+    case 'Live speech timeout: session not started':return 'live_capture_timeout_start';
+    case 'Live speech timeout: no audio':return 'live_capture_timeout_audio';
+    case 'Live speech timeout: no transcript':return 'live_capture_timeout_transcript';
+    case 'Live speech timeout: transcript mismatch':return 'live_capture_timeout_mismatch';
+    case 'Live speech timeout: stream not quiet':return 'live_capture_timeout_quiet';
+    case 'Live speech timeout: close acknowledgment':
+    case 'Live close not acknowledged':return 'live_capture_close_ack';
+    case 'Live provider rejected session':return 'live_capture_provider_error';
+    case 'Live socket failed':return 'live_capture_socket_error';
+    case 'Live socket closed':
+    case 'Live closed early':return 'live_capture_socket_closed';
+    case 'Unexpected delegation':return 'live_capture_delegation';
+    case 'Live input overflow':return 'live_capture_input_overflow';
+    case 'Invalid audio frame':
+    case 'Invalid PCM.':
+    case 'Audio bound':return 'live_capture_audio_invalid';
+    case 'Invalid transcript':return 'live_capture_transcript_invalid';
+    case 'Unexpected Live event':return 'live_capture_event_invalid';
+    case 'Transcript mismatch':return 'live_capture_transcript_mismatch';
+    default:return 'live_capture_other';
+  }
+}
 const failure=(stage:string,status?:number)=>{
   // Fixed stage labels only; never log guide passages, transcripts, or credentials.
   console.warn('SAI Stone voice render failed:',stage,status??'');
@@ -31,6 +58,6 @@ export function createLiveStoneRenderer(apiKey:string,fetcher:typeof fetch=fetch
       if(typeof result.text!=='string')return failure('verification_format');
       if(!sameSpokenWords(text,result.text))return failure('verification_word_mismatch');
       return {kind:'success',verified:true,transcript:text,bytes,usage:{inputCharacters:text.length,outputBytes:bytes.length}};
-    }catch{return failure(stage);}
+    }catch(error){return failure(stage==='live_capture'?captureFailureStage(error):stage);}
   }};
 }

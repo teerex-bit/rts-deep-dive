@@ -75,3 +75,19 @@ test('drains audio frames that arrive after the transcript has already matched',
   assert.equal(timers.size,0);
 });
 
+
+test('capture timeout distinguishes a session that never started, absent audio and words that do not match',async()=>{
+  async function check(events,expected){
+    const s=new MockSocket();
+    const out=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:0,timeoutMs:15});
+    s.emit('open');for(const event of events)s.message(event);
+    await assert.rejects(out,expected);assert.ok(s.terminated);
+  }
+  const started={type:'session.started'};
+  const audio={type:'session.output_audio.delta',delta:Buffer.from([0,1]).toString('base64')};
+  const transcript={type:'session.output_transcript.delta',delta:'Different'};
+  await check([],/timeout: session not started/);
+  await check([started],/timeout: no audio/);
+  await check([started,audio],/timeout: no transcript/);
+  await check([started,audio,transcript],/timeout: transcript mismatch/);
+});
