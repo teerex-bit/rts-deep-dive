@@ -197,8 +197,9 @@ describe('connection-scoped voice bridge against the actual engine',()=>{
     const f=fixture(),entry=await createAgentXTextSession(f.deps);
     if(entry.kind!=='ready')throw new Error('Expected engine');
     const close=vi.spyOn(entry,'close');
-    let finish!:(r:typeof entry)=>void;
-    const start=vi.fn(()=>new Promise<typeof entry>(r=>{finish=r;}));
+    type EntryResult=Awaited<ReturnType<typeof createAgentXTextSession>>;
+    let finish!:(r:EntryResult)=>void;
+    const start=vi.fn(()=>new Promise<EntryResult>(r=>{finish=r;}));
     const c=createAgentXVoiceConnection({enabled:true,deployment:'preview',authorizeActor:async()=>actor,start,
       renderer:{render:async()=>({kind:'provider_error'})},budget:{reserve:async()=>null}});
     const pending=c.receive(JSON.stringify({id:'o',action:'open',consent:true}));
