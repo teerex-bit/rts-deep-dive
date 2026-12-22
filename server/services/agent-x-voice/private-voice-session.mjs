@@ -2,6 +2,11 @@ import { createVoiceDelivery } from './voice-delivery.mjs';
 
 const unavailable = () => ({ kind: 'unavailable' });
 const result = kind => ({ kind });
+// Only standalone commands are controls. A question containing the words
+// "pause" or "hold on" remains participant dialogue.
+const command = text => text.trim().toLowerCase().replace(/[.!?]+$/, '').trim();
+const stopCommands = new Set(['hold on','pause']);
+const resumeCommands = new Set(['resume','continue','keep going']);
 
 /**
  * Isolated server-side contract for one existing authenticated pilot handle.
@@ -63,7 +68,7 @@ export async function openPrivateVoiceSession(input, deps) {
     }
     return {kind:'ready',turnId:prepared.turnId};
   }
-  return {
+  const session = {
     kind:'ready',
     // Actual guide-owned opening event, never fabricated user text.
     begin(inputId) {
@@ -77,7 +82,14 @@ export async function openPrivateVoiceSession(input, deps) {
     submit({inputId,transcript} = {}) {
       if (typeof inputId !== 'string' || !inputId || inputId.length > 120 || typeof transcript !== 'string' ||
           !transcript.trim() || transcript.length > 12000) return Promise.resolve(result('invalid_message'));
+      const spoken = command(transcript);
+      if (stopCommands.has(spoken)) return session.interrupt();
+      if (interrupted && resumeCommands.has(spoken)) return session.resume(inputId);
       return execute(() => generate({kind:'participant',inputId,transcript}));
+    },
+    resume(inputId) {
+      if (typeof inputId !== 'string' || !inputId || inputId.length > 120) return Promise.resolve(result('invalid_message'));
+      return execute(() => generate({kind:'resume',inputId}));
     },
     render({turnId,index} = {}) {
       return execute(async () => {
@@ -112,7 +124,7 @@ export async function openPrivateVoiceSession(input, deps) {
             rendered.bytes.length > (deps.maxClipBytes ?? 2_000_000)) {
           current.interrupt(); await flush(); return result('voice_unavailable');
         }
-        clip = {kind:'audio',turnId,index,bytes:rendered.bytes.slice()};
+        clip = {kind:'audio',turnId,index,text:next.text,bytes:rendered.bytes.slice()};
         return {...clip, bytes: clip.bytes.slice()};
       });
     },
@@ -151,4 +163,5 @@ export async function openPrivateVoiceSession(input, deps) {
       });
     }
   };
+  return session;
 }

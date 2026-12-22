@@ -64,6 +64,33 @@ describe('Agent X private text conversation', () => {
     // The generated remainder is labelled application-only, not silently inserted into heard history.
     expect(next.input.some(x=>x.role==='assistant'&&x.content===reply)).toBe(false);
   });
+  it('explicit voice resume replays the exact unheard suffix without generation or fabricated dialogue',async()=>{
+    const f=fixture(),session=await createAgentXTextSession(f.deps);
+    if(session.kind!=='ready')throw new Error('Expected ready');
+    expect(await session.prepareVoice({kind:'resume',inputId:'empty'})).toEqual({kind:'no_turn'});
+    const reply=('First authored thought. '.repeat(12))+('Second authored thought. '.repeat(12));
+    f.provider.respond.mockResolvedValueOnce({kind:'success',text:reply,usage:{inputTokens:10,outputTokens:4}});
+    const first=await session.prepareVoice({kind:'opening',inputId:'opening'});
+    if(first.kind!=='prepared')throw new Error('Expected voice');
+    const heard=first.chunks[0], remaining=first.chunks.slice(1).join('');
+    await session.commitVoiceDelivery({turnId:first.turnId,state:'interrupted',deliveredText:heard,undeliveredText:remaining});
+    const resumed=await session.prepareVoice({kind:'resume',inputId:'resume-1'});
+    if(resumed.kind!=='prepared')throw new Error('Expected resume');
+    expect(resumed.text).toBe(remaining);
+    expect(resumed.chunks.join('')).toBe(remaining);
+    await session.commitVoiceDelivery({turnId:resumed.turnId,state:'interrupted',deliveredText:'',undeliveredText:remaining});
+    const second=await session.prepareVoice({kind:'resume',inputId:'resume-2'});
+    if(second.kind!=='prepared')throw new Error('Expected resume');
+    expect(second.text).toBe(remaining);
+    await session.commitVoiceDelivery({turnId:second.turnId,state:'complete',deliveredText:remaining,undeliveredText:''});
+    expect(f.provider.respond).toHaveBeenCalledTimes(1);
+    expect(f.budget.reserve).toHaveBeenCalledTimes(1);
+    expect(await session.prepareVoice({kind:'resume',inputId:'empty-again'})).toEqual({kind:'no_turn'});
+    await session.send('A question');
+    expect(f.provider.respond.mock.calls[1][0].input.slice(-3)).toEqual([
+      {role:'assistant',content:heard},{role:'assistant',content:remaining},{role:'user',content:'A question'}
+    ]);
+  });
   it('voice delivery rejects owner change; only committed chunks enter history',async()=>{
     const f=fixture(),session=await createAgentXTextSession(f.deps);
     if(session.kind!=='ready')throw new Error('Expected ready');

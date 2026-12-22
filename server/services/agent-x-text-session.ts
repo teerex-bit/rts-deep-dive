@@ -12,10 +12,10 @@ type Dependencies = {
   repository?: AgentXSessionRepository; actorClient?: AgentXActorClient; sources?: string; governance?: string;
   model: string; maxOutputTokens: number; budget: PilotBudget; provider?: AgentXGuideProvider;
 };
-type GuideEvent = {kind:'opening';inputId:string}|{kind:'participant';inputId:string;transcript:string};
+type GuideEvent = {kind:'opening';inputId:string}|{kind:'participant';inputId:string;transcript:string}|{kind:'resume';inputId:string};
 type VoiceCommit = {turnId:string;state:'complete'|'interrupted';deliveredText:string;undeliveredText:string};
 type PendingVoice = {turnId:string;event:GuideEvent;text:string;chunks:string[]};
-type Failure = {kind:'busy'|'budget_blocked'|'accounting_error'|'context_limit'|'opening_not_available'|'restart_required'};
+type Failure = {kind:'busy'|'budget_blocked'|'accounting_error'|'context_limit'|'opening_not_available'|'restart_required'|'no_turn'};
 
 // Isolated integration draft against actual pilot engine. Existing text send contract retained.
 // Coaching history and speech-delivery tracking remain process local, never durable lesson completion.
@@ -40,7 +40,7 @@ export async function createAgentXTextSession(deps: Dependencies) {
   }
   function close() { active = false; history.length = 0; textOpening=null; pendingVoice=null; undeliveredVoiceText=''; }
 
-  async function generate(event:GuideEvent):Promise<GuideResult|Failure> {
+  async function generate(event:Exclude<GuideEvent,{kind:'resume'}>):Promise<GuideResult|Failure> {
     await verifyActive();
     const transcript=event.kind==='participant'?event.transcript:undefined;
     if (transcript!==undefined && (typeof transcript !== 'string' || !transcript.trim() || transcript.length > 12000)) throw new Error('Invalid participant message.');
@@ -100,13 +100,24 @@ export async function createAgentXTextSession(deps: Dependencies) {
       busy=true;
       try {
         if(event.kind==='opening'&&(openingBegun||history.length))return {kind:'opening_not_available' as const};
-        const result=await generate(event);
-        if(result.kind==='provider_error'||result.kind==='timeout'){close();return {kind:'restart_required' as const};}
-        if(result.kind!=='success')return {kind:result.kind};
-        if(event.kind==='opening')openingBegun=true;
-        const turnId=randomUUID(), chunks=splitVoiceChunks(result.text);
-        pendingVoice={turnId,event,text:result.text,chunks};
-        return {kind:'prepared' as const,turnId,text:result.text,chunks:[...chunks]};
+        // Explicit playback resume is not a new model turn. Replay the exact
+        // unacknowledged suffix, without fabricating participant dialogue or
+        // advancing the curriculum. It remains unspoken until acknowledged.
+        await verifyActive();
+        let text:string;
+        if(event.kind==='resume'){
+          if(!undeliveredVoiceText.trim())return {kind:'no_turn' as const};
+          text=undeliveredVoiceText;
+        } else {
+          const result=await generate(event);
+          if(result.kind==='provider_error'||result.kind==='timeout'){close();return {kind:'restart_required' as const};}
+          if(result.kind!=='success')return {kind:result.kind};
+          if(event.kind==='opening')openingBegun=true;
+          text=result.text;
+        }
+        const turnId=randomUUID(), chunks=splitVoiceChunks(text);
+        pendingVoice={turnId,event,text,chunks};
+        return {kind:'prepared' as const,turnId,text,chunks:[...chunks]};
       }finally{busy=false;}
     },
     async commitVoiceDelivery(delivery:VoiceCommit) {

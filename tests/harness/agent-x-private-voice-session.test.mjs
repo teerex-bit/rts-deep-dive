@@ -109,3 +109,22 @@ test('repeated opening rejected, close during in-flight rendering cannot claim c
   assert.deepEqual(await s.close(),{kind:'busy'});await s.interrupt();release();await pending;
   assert.deepEqual(await s.close(),{kind:'closed'});assert.equal(f.commits.length,1);
 });
+
+test('standalone interruption commands stop playback without becoming guide input; resume is distinct',async()=>{
+ const f=fixture(),s=await ready(f);
+ await s.begin('opening-1');
+ const first=await s.render({turnId:'t1',index:0});
+ assert.equal(first.text,'First. ');
+ await s.acknowledge({turnId:'t1',index:0});
+ const second=await s.render({turnId:'t1',index:1});
+ assert.equal(second.text,'Second.');
+ assert.deepEqual(await s.submit({inputId:'pause-1',transcript:'Hold on!'}),{kind:'interrupted'});
+ assert.equal(f.prepares.length,1);
+ assert.equal(f.commits[0].delivery.undeliveredText,'Second.');
+ assert.deepEqual(await s.acknowledge({turnId:'t1',index:1}),{kind:'invalid_ack'});
+ assert.deepEqual(await s.submit({inputId:'resume-1',transcript:'Continue.'}),{kind:'ready',turnId:'t2'});
+ assert.deepEqual(f.prepares[1].event,{kind:'resume',inputId:'resume-1'});
+ assert.deepEqual(await s.submit({inputId:'pause-2',transcript:'Pause'}),{kind:'interrupted'});
+ assert.deepEqual(await s.submit({inputId:'question',transcript:'Why should I pause before reacting?'}),{kind:'ready',turnId:'t3'});
+ assert.deepEqual(f.prepares[2].event,{kind:'participant',inputId:'question',transcript:'Why should I pause before reacting?'});
+});

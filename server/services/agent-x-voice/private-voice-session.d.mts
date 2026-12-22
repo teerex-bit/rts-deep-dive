@@ -2,11 +2,12 @@ import type { PlaybackAck, DeliveryResult } from './voice-delivery.mjs';
 export type Binding = Readonly<{actorId:string;revision:number;handle:string}>;
 export type GuideInput =
   | Readonly<{kind:'opening';inputId:string}>
-  | Readonly<{kind:'participant';inputId:string;transcript:string}>;
+  | Readonly<{kind:'participant';inputId:string;transcript:string}>
+  | Readonly<{kind:'resume';inputId:string}>;
 export type PilotFailure = 'disabled'|'consent_required'|'authentication_required'|'unavailable'
   |'busy'|'no_turn'|'pending_delivery'|'duplicate'|'context_limit'|'invalid_message'
   |'opening_not_available'|'stale_chunk'|'budget_blocked'|'accounting_error'|'voice_unavailable'
-  |'invalid_ack'|'interrupt_pending'|'provider_error'|'incomplete'|'refusal'|'timeout';
+  |'invalid_ack'|'interrupt_pending'|'provider_error'|'incomplete'|'refusal'|'timeout'|'restart_required';
 export type GuideAdapter = Readonly<{
   prepare(binding:Binding,input:GuideInput):Promise<{kind:'prepared';turnId:string;text:string;chunks:readonly string[]}|{kind:PilotFailure}>;
   commitDelivery(binding:Binding,delivery:Omit<DeliveryResult,'acknowledgedChunks'>):Promise<void>;
@@ -26,12 +27,13 @@ export interface VoiceDependencies {
   maxClipBytes?:number;
 }
 export type Failure={kind:PilotFailure};
-export type VoiceResult = Failure | {kind:'ready';turnId:string} | {kind:'audio';turnId:string;index:number;bytes:Uint8Array} |
+export type VoiceResult = Failure | {kind:'ready';turnId:string} | {kind:'audio';turnId:string;index:number;text:string;bytes:Uint8Array} |
   {kind:'delivered'|'acknowledged'|'interrupted'|'closed'};
 export interface VoiceSession {
   kind:'ready';
   begin(inputId:string):Promise<VoiceResult>;
   submit(input:{inputId:string;transcript:string}):Promise<VoiceResult>;
+  resume(inputId:string):Promise<VoiceResult>;
   render(input:PlaybackAck):Promise<VoiceResult>;
   acknowledge(input:PlaybackAck):Promise<VoiceResult>;
   interrupt():Promise<VoiceResult>;
