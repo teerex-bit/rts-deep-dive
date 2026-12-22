@@ -5,7 +5,7 @@ import {captureStoneSpeech,stoneSession,pcmWav} from '../../server/services/agen
 const match=(a,b)=>a.trim()===b.trim();
 class MockSocket extends EventEmitter{
   sent=[];terminate(){this.terminated=true;}
-  send(raw){const event=JSON.parse(raw);this.sent.push(event);if(event.type==='session.close')queueMicrotask(()=>this.message({type:'session.closed'}));}
+  send(raw){const event=JSON.parse(raw);this.sent.push(event);if(event.type==='session.close')queueMicrotask(()=>this.message({type:'session.closed',reason:'close_requested'}));}
   message(e){this.emit('message',Buffer.from(JSON.stringify(e)),false);}
 }
 test('pinned model and voice, no recording',()=>{const m=stoneSession();assert.equal(m.session.model,'gpt-live-1.1');assert.equal(m.session.audio.output.voice,'stone');assert.equal(m.session.store,false);assert.match(m.session.instructions,/eternal optimist/);});
@@ -124,4 +124,61 @@ test('drains a continuous stream of quiet PCM instead of waiting for audio event
   const value=await settled;
   assert.ok(value.wav,value.error?.message);assert.equal(value.wav.toString('ascii',0,4),'RIFF');
   assert.deepEqual([...value.wav.subarray(44,46)],[0,1]);assert.ok(s.terminated);
+});
+
+
+test('keeps final audio that arrives after close is requested and before session.closed',async()=>{
+  class DrainingSocket extends MockSocket{
+    send(raw){
+      const event=JSON.parse(raw);
+      if(event.type!=='session.close'){super.send(raw);return;}
+      this.sent.push(event);
+      queueMicrotask(()=>{
+        this.message({type:'session.output_audio.delta',delta:Buffer.from([4,5,6,7]).toString('base64')});
+        this.message({type:'session.closed',reason:'close_requested'});
+      });
+    }
+  }
+  const s=new DrainingSocket();
+  const out=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:0,timeoutMs:100});
+  s.emit('open');s.message({type:'session.started'});
+  s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1,2,3]).toString('base64')});
+  s.message({type:'session.output_transcript.delta',delta:'Hello'});
+  assert.deepEqual([...(await out).subarray(44)],[0,1,2,3,4,5,6,7]);
+});
+
+test('rejects trailing words received during finalization instead of releasing stale matching text',async()=>{
+  class DrainingSocket extends MockSocket{
+    send(raw){
+      const event=JSON.parse(raw);
+      if(event.type!=='session.close'){super.send(raw);return;}
+      this.sent.push(event);
+      queueMicrotask(()=>{
+        this.message({type:'session.output_transcript.delta',delta:' there'});
+        this.message({type:'session.closed',reason:'close_requested'});
+      });
+    }
+  }
+  const s=new DrainingSocket();
+  const out=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:0,timeoutMs:100});
+  s.emit('open');s.message({type:'session.started'});
+  s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1,2,3]).toString('base64')});
+  s.message({type:'session.output_transcript.delta',delta:'Hello'});
+  await assert.rejects(out,/Transcript mismatch/);
+});
+
+test('a provider-aborted finalization cannot release a clip',async()=>{
+  class AbortedSocket extends MockSocket{
+    send(raw){
+      const event=JSON.parse(raw);
+      if(event.type!=='session.close'){super.send(raw);return;}
+      this.sent.push(event);queueMicrotask(()=>this.message({type:'session.closed',reason:'content'}));
+    }
+  }
+  const s=new AbortedSocket();
+  const out=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:0,timeoutMs:100});
+  s.emit('open');s.message({type:'session.started'});
+  s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1,2,3]).toString('base64')});
+  s.message({type:'session.output_transcript.delta',delta:'Hello'});
+  await assert.rejects(out,/Live closed early/);
 });

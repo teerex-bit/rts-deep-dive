@@ -59,7 +59,7 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
     function close(){
       if(finished||closing)return;
       closing=true;clearTimer(silenceTimer);clearTimer(tail);
-      try{socket.send(JSON.stringify({type:'session.close'}));drain=setTimer(()=>finish(Error('Live close not acknowledged')),3000);}catch(e){finish(e);}
+      try{drain=setTimer(()=>finish(Error('Live close not acknowledged')),3000);socket.send(JSON.stringify({type:'session.close'}));}catch(e){finish(e);}
     }
     function event(raw,binary){
       if(finished||binary)return finish(Error('Unexpected Live event'));
@@ -77,8 +77,11 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
         }
         return;
       }
-      if(e.type==='session.closed')return closing?finish():finish(Error('Live closed early'));
-      if(!started||closing)return;
+      if(e.type==='session.closed')return closing&&e.reason==='close_requested'?finish():finish(Error('Live closed early'));
+      // OpenAI's graceful-close protocol drains pending events before
+      // session.closed. Speech/transcript fragments after our close command
+      // still belong to the candidate and must be captured and checked.
+      if(!started)return;
       if(e.type==='session.delegation.created')return finish(Error('Unexpected delegation'));
       if(e.type==='session.output_audio.delta'){
         if(typeof e.delta!=='string'||e.delta.length>150000)return finish(Error('Invalid audio frame'));
@@ -100,5 +103,6 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
     }catch(e){finish(e);}
   });
 }
+
 
 
