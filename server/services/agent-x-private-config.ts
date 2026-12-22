@@ -20,12 +20,12 @@ export function privatePilotConfig(){
     const model=process.env.RTS_AGENT_X_PRIVATE_MODEL;
     const maxOutputTokens=Number(process.env.RTS_AGENT_X_PRIVATE_MAX_OUTPUT_TOKENS);
     const voiceProfile=process.env.RTS_AGENT_X_PRIVATE_VOICE_PROFILE;
-    if(!email||!apiKey||model!=='gpt-5.2'||maxOutputTokens!==4096||voiceProfile!=='gpt-4o-mini-tts:coral:verified-v1')return null;
+    if(!email||!apiKey||model!=='gpt-5.2'||maxOutputTokens!==4096||voiceProfile!=='gpt-4o-mini-tts:coral:verified-v1'){console.warn('SAI config: required runtime flags or provider missing');return null;}
     pool??=new pg.Pool({connectionString:url.toString(),max:3,connectionTimeoutMillis:5000,idleTimeoutMillis:10000});
     const database=pool;
     const budgets=createPrivatePilotBudgets(database,{enabled:true,deployment:'preview',voiceProfile});
     return {database,repository:agentXCheckpointRepository(database),model,maxOutputTokens,apiKey,email,trustedOrigin:origin.origin,...budgets,renderer:createPrivateRenderer(apiKey)};
-  }catch{return null;}
+  }catch{console.warn('SAI config: invalid runtime fields');return null;}
 }
 export type PrivatePilotConfig=NonNullable<ReturnType<typeof privatePilotConfig>>;
 export async function verifiedPrivateActor(config:PrivatePilotConfig){
@@ -38,9 +38,13 @@ export async function verifiedPrivateActor(config:PrivatePilotConfig){
 }
 
 export async function privatePilotReady(config:PrivatePilotConfig){
+  let stage='database connection';
   try{
+    await config.database.query('select 1');
+    stage='protected source validation';
     await loadAgentXPilotSources(config.database);
+    stage='budget policy';
     const policy=await config.database.query("select 1 from rts_agent_x.pilot_budget where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and reserved_microusd<cap_microusd");
     return policy.rowCount===1;
-  }catch{return false;}
+  }catch(error){const code=(error as {code?:unknown})?.code;console.warn('SAI readiness:',stage,typeof code==='string'&&/^[A-Z0-9_]{2,32}$/.test(code)?code:'failed');return false;}
 }
