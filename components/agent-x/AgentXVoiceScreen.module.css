@@ -1,0 +1,13 @@
+.screen { max-width:42rem; min-height:min(38rem,80dvh); padding:clamp(1rem,4vw,2rem); margin-inline:auto; display:flex; flex-direction:column; gap:1rem; }
+.stage { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:.8rem; min-height:14rem; }
+.indicator { width:2.5rem; height:2.5rem; border-radius:50%; border:1px solid currentColor; opacity:.6; }
+.indicator[data-speaking="true"] { animation:voice-breathe 1.8s ease-in-out infinite; }
+@keyframes voice-breathe { 0%,100% { transform:scale(1); opacity:.55; } 50% { transform:scale(1.15); opacity:1; } }
+@media(prefers-reduced-motion:reduce) { .indicator[data-speaking="true"] { animation:none; opacity:1; } }
+.status { font-size:.9rem; margin:0; }
+.paragraph { max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.7; font-size:clamp(1rem,2.5vw,1.2rem); margin:0; width:100%; }
+.fallback { font-size:.9rem; margin:0; }
+.controls { display:grid; gap:.5rem; }
+.controls textarea { box-sizing:border-box; width:100%; font:inherit; resize:vertical; padding:.6rem; }
+.actions { display:flex; flex-wrap:wrap; gap:.5rem; }
+.actions button { min-height:44px; padding:.4rem .7rem; }
