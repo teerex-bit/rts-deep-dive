@@ -105,3 +105,23 @@ test('sends the prescribed passage once via the documented instruction command a
   s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1]).toString('base64')});s.message({type:'session.output_transcript.delta',delta:'Hello SAI'});
   const wav=await out;assert.equal(wav.toString('ascii',0,4),'RIFF');assert.ok(s.terminated);
 });
+
+
+test('drains a continuous stream of quiet PCM instead of waiting for audio events to cease',async()=>{
+  let now=0,nextId=0;
+  const timers=new Map();
+  const setTimer=(fn,delay)=>{const id=++nextId;timers.set(id,{fn,at:now+delay});return id;};
+  const clearTimer=id=>timers.delete(id);
+  const advance=ms=>{const until=now+ms;while(true){const next=[...timers.entries()].filter(([,x])=>x.at<=until).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;timers.delete(next[0]);now=next[1].at;next[1].fn();}now=until;};
+  const s=new MockSocket();
+  const result=captureStoneSpeech('Hello',{connect:()=>s,match,timeoutMs:100,tailMs:30,setTimer,clearTimer});
+  const settled=result.then(wav=>({wav}),error=>({error}));
+  s.emit('open');s.message({type:'session.started'});
+  const frame=bytes=>s.message({type:'session.output_audio.delta',delta:Buffer.from(bytes).toString('base64')});
+  frame([0,1]);s.message({type:'session.output_transcript.delta',delta:'Hello'});
+  for(let i=0;i<6;i++){advance(15);frame([4,0,0,0]);await Promise.resolve();}
+  advance(20);
+  const value=await settled;
+  assert.ok(value.wav,value.error?.message);assert.equal(value.wav.toString('ascii',0,4),'RIFF');
+  assert.deepEqual([...value.wav.subarray(44,46)],[0,1]);assert.ok(s.terminated);
+});

@@ -36,12 +36,25 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
         if(!finished&&!closing)silenceTimer=setTimer(feedSilence,100);
       }catch(e){finish(e);}
     }
-    // Text-delta arrival and audio-delta arrival are not synchronized.
-    // Only close after matched text AND a full quiet tail since the last
-    // audio or transcript event. Never mark a partial WAV as complete.
-    function armQuietTail(){
-      clearTimer(tail);
-      if(!finished&&!closing&&total>0&&match(text,transcript))tail=setTimer(close,tailMs);
+    // GPT-Live can continue emitting PCM frames during silence. A frame's
+    // arrival is not proof of voice activity. Use a conservative near-zero
+    // PCM noise gate (32/32768 full-scale, about -60 dBFS); keep every
+    // received frame and let independent transcription enforce fidelity.
+    function containsSignal(pcm){
+      for(let i=0;i<pcm.length;i+=2)if(Math.abs(pcm.readInt16LE(i))>32)return true;
+      return false;
+    }
+    // Close only after matched text AND a full quiet tail since the last
+    // non-quiet audio or meaningful transcript event. If the transcript
+    // stops matching, invalidate the timer. Quiet frames alone never
+    // restart a running timer.
+    function armQuietTail(activity){
+      if(finished||closing||!total||!match(text,transcript)){
+        clearTimer(tail);tail=undefined;return;
+      }
+      if(activity||tail===undefined){
+        clearTimer(tail);tail=setTimer(close,tailMs);
+      }
     }
     function close(){
       if(finished||closing)return;
@@ -71,10 +84,10 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
         if(typeof e.delta!=='string'||e.delta.length>150000)return finish(Error('Invalid audio frame'));
         const pcm=Buffer.from(e.delta,'base64');
         if(!pcm.length||pcm.length%2||total+pcm.length>1_700_000)return finish(Error('Audio bound'));
-        parts.push(pcm);total+=pcm.length;armQuietTail();
+        parts.push(pcm);total+=pcm.length;armQuietTail(containsSignal(pcm));
       }else if(e.type==='session.output_transcript.delta'){
         if(typeof e.delta!=='string'||transcript.length+e.delta.length>2000)return finish(Error('Invalid transcript'));
-        transcript+=e.delta;armQuietTail();
+        transcript+=e.delta;armQuietTail(e.delta.trim().length>0);
       }
     }
     try{
