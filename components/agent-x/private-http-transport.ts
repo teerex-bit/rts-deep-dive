@@ -20,7 +20,11 @@ export function createPrivatePilotHttpTransport(fetcher:typeof fetch=fetch):Part
  return {
   async open(consent){const r=await invoke({action:'open',consent});
    if(r.kind==='ready'&&typeof r.handle==='string'&&/^[-a-f0-9]{36}$/i.test(r.handle)&&typeof r.sessionKey==='string'&&sessionKeys.has(r.sessionKey)&&(r.mode==='begin'||r.mode==='welcome-back-and-restart'))return {kind:'ready',handle:r.handle,mode:r.mode,sessionKey:r.sessionKey} as Opening;
-   if(r.kind==='practice_pending'&&(r.unlockAt===null||typeof r.unlockAt==='string'&&Number.isFinite(Date.parse(r.unlockAt))))return {kind:'practice_pending',unlockAt:r.unlockAt};
+   if(r.kind==='practice_pending'){
+    // Keep both strict test and non-strict application builds type-safe.
+    if(r.unlockAt===null)return {kind:'practice_pending',unlockAt:null};
+    if(typeof r.unlockAt==='string'&&Number.isFinite(Date.parse(r.unlockAt)))return {kind:'practice_pending',unlockAt:r.unlockAt};
+   }
    if(kindAllowed(r,openErrors))return {kind:r.kind} as Opening;
    throw Error('Unrecognized guide response');
   },
