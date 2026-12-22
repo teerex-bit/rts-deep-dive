@@ -21,6 +21,17 @@ jobs:
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-exact @vercel/functions@3.10.0 ws@8
           git diff --stat -- package.json package-lock.json
           node -e 'const p=require("./package.json"); const l=require("./package-lock.json"); for(const k of ["@vercel/functions","ws"]){const v=l.packages["node_modules/"+k]; if(!v?.integrity || p.dependencies[k]!==v.version)process.exit(1); console.log(k,v.version,v.integrity)}'
+      - name: Print lock delta for independently reviewed commit
+        run: |
+          node --input-type=commonjs <<'NODE'
+          const fs=require('node:fs'), cp=require('node:child_process'), crypto=require('node:crypto');
+          const before=JSON.parse(cp.execFileSync('git',['show','HEAD:package-lock.json'],{encoding:'utf8'}));
+          const after=JSON.parse(fs.readFileSync('package-lock.json','utf8'));
+          const changed=Object.fromEntries(Object.entries(after.packages).filter(([k,v])=>JSON.stringify(before.packages[k])!==JSON.stringify(v)));
+          const removed=Object.keys(before.packages).filter(k=>!(k in after.packages));
+          const payload={changed,removed,manifest:JSON.parse(fs.readFileSync('package.json','utf8')),sha256:crypto.createHash('sha256').update(fs.readFileSync('package-lock.json')).digest('hex')};
+          console.log('LOCK_DELTA '+JSON.stringify(payload));
+          NODE
       - uses: actions/upload-artifact@v4
         with:
           name: private-voice-dependency-lock
