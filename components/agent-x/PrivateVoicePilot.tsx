@@ -1,0 +1,19 @@
+'use client';
+import { AgentXVoiceScreen } from './AgentXVoiceScreen';
+import { createPrivateMicrophone } from './private-microphone.mjs';
+import { encodePrivatePcm } from './private-pcm.mjs';
+
+async function transcribe(audio:Blob,signal:AbortSignal){
+  const context=new AudioContext();
+  let data:AudioBuffer;
+  try{data=await context.decodeAudioData(await audio.arrayBuffer());}
+  finally{await context.close().catch(()=>{});}
+  if(signal.aborted)throw new Error('Cancelled');
+  const wav=encodePrivatePcm(data);
+  const response=await fetch('/api/agent-x/private/transcribe',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'audio/wav'},body:new Blob([wav],{type:'audio/wav'}),signal});
+  if(!response.ok)throw new Error('Speech input unavailable');
+  const body=await response.json() as {text?:unknown};
+  if(typeof body.text!=='string')throw new Error('Speech input unavailable');
+  return body.text;
+}
+export function PrivateVoicePilot(){return <AgentXVoiceScreen makeMicrophone={()=>createPrivateMicrophone({maxDurationMs:15000})} transcribe={transcribe}/>;}

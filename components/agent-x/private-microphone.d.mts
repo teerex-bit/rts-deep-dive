@@ -6,4 +6,4 @@ export interface PrivateMicrophone {
  dispose():void;
  state(): 'idle'|'requesting'|'recording'|'stopping';
 }
-export function createPrivateMicrophone():PrivateMicrophone;
+export function createPrivateMicrophone(options?:{maxDurationMs?:number}):PrivateMicrophone;
