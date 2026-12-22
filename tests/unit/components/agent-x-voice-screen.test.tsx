@@ -157,3 +157,107 @@ describe('private Stone hands-free input',()=>{
     expect(f.socket.submit).not.toHaveBeenCalled();
   });
 });
+
+describe('private voice elapsed session clock',()=>{
+  let now:number;
+  function clock(){
+    now=10000;
+    vi.useFakeTimers({toFake:['setInterval','clearInterval']});
+    vi.spyOn(performance,'now').mockImplementation(()=>now);
+  }
+  function advance(ms:number){
+    now+=ms;
+    // Only one scheduled callback runs, even if many seconds elapsed.
+    act(()=>vi.advanceTimersByTime(250));
+  }
+  function timer(){return screen.getByRole('timer',{name:'Elapsed session time'});}
+  afterEach(()=>{cleanup();vi.useRealTimers();vi.restoreAllMocks();});
+  it('starts at zero before opening completes, then counts through responding, speaking, listening and pause without counting callbacks',async()=>{
+    clock();
+    const f=fixture();
+    let opened!:()=>void, finishBegin!:(r:{kind:string;turnId:string})=>void, finishPlayback!:(r:{kind:string})=>void, finishReply!:(r:{kind:string;turnId:string})=>void;
+    f.socket.open.mockImplementationOnce(()=>new Promise(resolve=>{opened=()=>resolve({kind:'ready',mode:'begin',sessionKey:'introduction'});}));
+    f.socket.begin.mockImplementationOnce(()=>new Promise(resolve=>finishBegin=resolve));
+    f.playback.playTurn.mockImplementationOnce(()=>new Promise(resolve=>finishPlayback=resolve));
+    f.socket.submit.mockImplementationOnce(()=>new Promise(resolve=>finishReply=resolve));
+    render(<AgentXVoiceScreen makeSocket={f.makeSocket} makePlayback={f.makePlayback}/>);
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument();
+    expect(vi.getTimerCount()).toBe(0);
+    fireEvent.click(screen.getByRole('button',{name:'Begin private conversation'}));
+    expect(timer()).toHaveTextContent('00:00');
+    expect(timer()).toHaveAttribute('aria-live','off');
+    expect(screen.getByText('Opening private conversation…')).toBeInTheDocument();
+    expect(vi.getTimerCount()).toBe(1);
+    advance(30000);expect(timer()).toHaveTextContent('00:30');
+    await act(async()=>opened());
+    expect(screen.getByText('Guide responding…')).toBeInTheDocument();
+    advance(2500);expect(timer()).toHaveTextContent('00:32');
+    await act(async()=>finishBegin({kind:'ready',turnId:'opening'}));
+    act(()=>f.frame({text:'Synthetic paragraph',speaking:true}));
+    expect(screen.getByText('Guide speaking')).toBeInTheDocument();
+    advance(3500);expect(timer()).toHaveTextContent('00:36');
+    act(()=>f.frame({text:'Synthetic paragraph',speaking:false}));
+    await act(async()=>finishPlayback({kind:'delivered'}));
+    expect(screen.getByText('Your turn')).toBeInTheDocument();
+    advance(24000);expect(timer()).toHaveTextContent('01:00');
+    fireEvent.change(screen.getByRole('textbox'),{target:{value:'Synthetic reply'}});
+    fireEvent.click(screen.getByRole('button',{name:'Send'}));
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Hold on / Pause'}));});
+    await act(async()=>finishReply({kind:'ready',turnId:'reply'}));
+    expect(screen.getByText('Paused')).toBeInTheDocument();
+    advance(3541000);expect(timer()).toHaveTextContent('01:00:01');
+    expect(vi.getTimerCount()).toBe(1);
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Resume remaining passage'}));});
+    expect(screen.getByText('Your turn')).toBeInTheDocument();
+    // Freeze at the actual end, not at the previous interval sample.
+    now+=2500;
+    fireEvent.click(screen.getByRole('button',{name:'End conversation'}));
+    expect(timer()).toHaveTextContent('01:00:03');
+    expect(vi.getTimerCount()).toBe(0);
+    advance(10000);expect(timer()).toHaveTextContent('01:00:03');
+    fireEvent.click(screen.getByRole('button',{name:'Return to session'}));
+    expect(timer()).toHaveTextContent('00:00');
+    expect(vi.getTimerCount()).toBe(1);
+    await act(async()=>{});
+    advance(1000);expect(timer()).toHaveTextContent('00:01');
+    act(()=>f.disconnect());
+    expect(vi.getTimerCount()).toBe(0);
+    advance(10000);expect(timer()).toHaveTextContent('00:01');
+  });
+  it('freezes even when socket construction fails before a runtime exists, and restarts on the hands-free button',()=>{
+    clock();
+    const f=fixture();
+    f.makeSocket.mockImplementationOnce(()=>{now+=3200;throw new Error('synthetic setup failure');});
+    render(<AgentXVoiceScreen makeSocket={f.makeSocket} makePlayback={f.makePlayback} handsFree/>);
+    fireEvent.click(screen.getByRole('button',{name:'Begin hands-free conversation'}));
+    expect(timer()).toHaveTextContent('00:03');
+    expect(vi.getTimerCount()).toBe(0);
+    advance(10000);expect(timer()).toHaveTextContent('00:03');
+    f.socket.open.mockImplementationOnce(()=>new Promise(()=>{}));
+    fireEvent.click(screen.getByRole('button',{name:'Return hands-free'}));
+    expect(timer()).toHaveTextContent('00:00');
+    advance(1500);expect(timer()).toHaveTextContent('00:01');
+    expect(vi.getTimerCount()).toBe(1);
+  });
+  it('freezes on a terminal opening failure and clears the interval on unmount during opening',async()=>{
+    clock();
+    const f=fixture();
+    let rejectOpen!:()=>void;
+    f.socket.open.mockImplementationOnce(()=>new Promise((_resolve,reject)=>{rejectOpen=()=>reject(new Error('synthetic failure'));}));
+    f.socket.open.mockImplementationOnce(()=>new Promise(()=>{}));
+    const view=render(<AgentXVoiceScreen makeSocket={f.makeSocket} makePlayback={f.makePlayback}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Begin private conversation'}));
+    advance(6000);expect(timer()).toHaveTextContent('00:06');
+    now+=1800;
+    await act(async()=>rejectOpen());
+    expect(timer()).toHaveTextContent('00:07');
+    expect(vi.getTimerCount()).toBe(0);
+    advance(10000);expect(timer()).toHaveTextContent('00:07');
+    fireEvent.click(screen.getByRole('button',{name:'Return to session'}));
+    expect(timer()).toHaveTextContent('00:00');
+    expect(vi.getTimerCount()).toBe(1);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(f.socket.dispose).toHaveBeenCalledTimes(2);
+  });
+});

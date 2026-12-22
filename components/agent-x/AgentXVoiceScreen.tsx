@@ -14,6 +14,12 @@ type Transcribe = (audio:Blob,signal:AbortSignal)=>Promise<string>;
 type Runtime = {socket:PrivateVoiceSocket;playback:Playback;busy:boolean;stopping:boolean;interrupted:boolean;mic?:PrivateMicrophone;transcribe?:Transcribe;capture?:AbortController;handsFree?:PrivateHandsFree;acceptSpeech?:boolean;pendingText?:string};
 const restartKinds = new Set(['restart_required','accounting_error','authentication_required','disabled','closed']);
 const stopCommand = (text:string) => ['hold on','pause'].includes(text.trim().toLowerCase().replace(/[.!?]+$/,'').trim());
+const formatElapsed = (seconds:number) => {
+  const pad=(value:number)=>String(value).padStart(2,'0');
+  const hours=Math.floor(seconds/3600);
+  const minutes=Math.floor(seconds/60)%60;
+  return `${hours?pad(hours)+':':''}${pad(minutes)}:${pad(seconds%60)}`;
+};
 
 // Private voice candidate only. The page/endpoint must be mounted by a verified
 // preview runtime. No automatic reconnect, client-side synthesis, or stored
@@ -28,6 +34,25 @@ export function AgentXVoiceScreen({
   makeHandsFree=createPrivateHandsFree,
 }: {makeSocket?:SocketFactory;makePlayback?:PlaybackFactory;makeMicrophone?:()=>PrivateMicrophone;transcribe?:Transcribe;handsFree?:boolean;makeHandsFree?:typeof createPrivateHandsFree}={}) {
   const runtime=useRef<Runtime|null>(null);
+  const elapsedClock=useRef<{startedAt:number;interval:ReturnType<typeof setInterval>}|null>(null);
+  const [elapsed,setElapsed]=useState<number|null>(null);
+  function startElapsed(){
+    const startedAt=performance.now();
+    setElapsed(0);
+    // Recompute from monotonic time rather than counting interval callbacks.
+    // A delayed callback (e.g. background throttling) cannot lose elapsed time.
+    const interval=setInterval(()=>{
+      if(elapsedClock.current?.interval===interval)setElapsed(Math.floor((performance.now()-startedAt)/1000));
+    },250);
+    elapsedClock.current={startedAt,interval};
+  }
+  function stopElapsed(){
+    const clock=elapsedClock.current;
+    if(!clock)return;
+    elapsedClock.current=null;
+    clearInterval(clock.interval);
+    setElapsed(Math.floor((performance.now()-clock.startedAt)/1000));
+  }
   const [phase,setPhase]=useState<Phase>('consent');
   const [frame,setFrame]=useState({text:'',speaking:false});
   const [message,setMessage]=useState('');
@@ -38,6 +63,7 @@ export function AgentXVoiceScreen({
   function drop(r:Runtime){
     if(runtime.current!==r)return;
     runtime.current=null;
+    stopElapsed();
     releaseMic(r);setHandsFreeReady(false);setAudioState('idle');
     // Stop local playback even if the socket has already failed. No late
     // frame or reply may update a new screen/session.
@@ -46,7 +72,7 @@ export function AgentXVoiceScreen({
     setFrame({text:'',speaking:false});
     setMessage('');
   }
-  useEffect(()=>()=>{const r=runtime.current;runtime.current=null;if(r){releaseMic(r);void r.playback.interrupt().catch(()=>{});r.socket.dispose();}},[]);
+  useEffect(()=>()=>{const clock=elapsedClock.current;elapsedClock.current=null;if(clock)clearInterval(clock.interval);const r=runtime.current;runtime.current=null;if(r){releaseMic(r);void r.playback.interrupt().catch(()=>{});r.socket.dispose();}},[]);
   useEffect(()=>{
     const hidden=()=>{
       const r=runtime.current;
@@ -100,6 +126,7 @@ export function AgentXVoiceScreen({
   }
   async function start(enableContinuous=false){
     if(runtime.current)return;
+    startElapsed();
     setPhase('opening');setNotice('');setFrame({text:'',speaking:false});
     let r:Runtime|undefined;
     try{
@@ -158,7 +185,7 @@ export function AgentXVoiceScreen({
       await turn(r,()=>socket.begin());
     }catch{
       if(r)fail(r,'restart_required');
-      else{setNotice('Private voice is unavailable on this connection.');setPhase('restart');}
+      else{stopElapsed();setNotice('Private voice is unavailable on this connection.');setPhase('restart');}
     }
   }
   async function hold(){
@@ -235,7 +262,9 @@ export function AgentXVoiceScreen({
   const working=phase==='working'||phase==='stopping';
   const status=phase==='stopping'?'Pausing…':frame.speaking?'Guide speaking':phase==='working'?'Guide responding…':phase==='paused'?'Paused':phase==='listening'?'Your turn':'';
   return <section className={styles.screen}>
-    <header><h1>SAI-RTS Formation Guide</h1></header>
+    <header><h1>SAI-RTS Formation Guide</h1>
+      {elapsed!==null&&<p className={styles.elapsed}>Elapsed: <span role="timer" aria-label="Elapsed session time" aria-live="off">{formatElapsed(elapsed)}</span></p>}
+    </header>
     {phase==='consent'&&<p>Welcome. SAI is your live AI guide through the Reforming the Soul Formation curriculum. The curriculum is human-authored and fixed; SAI does not generate or change it. You may speak up, ask questions or pause at any time. The app records session progress, not a saved transcript of your conversation.</p>}
     {['consent','restart'].includes(phase)&&handsFree&&<p>You may choose hands-free mode. It keeps the microphone active during this private conversation, detects speech, and sends utterances for transcription to SAI. Stone never receives microphone audio. End the conversation to turn the microphone off.</p>}
     {notice&&<p role="status">{notice}</p>}
