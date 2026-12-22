@@ -2,13 +2,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPrivateVoiceSocket, type PrivateVoiceSocket } from './private-voice-socket.mjs';
 import { createBrowserVoicePlayback, type VoiceReply } from './voice-playback.mjs';
+import { createPrivateMicrophone, type PrivateMicrophone } from './private-microphone.mjs';
 import styles from './AgentXVoiceScreen.module.css';
 
 type Playback = ReturnType<typeof createBrowserVoicePlayback>;
 type SocketFactory = (options:{onDisconnect:()=>void})=>PrivateVoiceSocket;
 type PlaybackFactory = typeof createBrowserVoicePlayback;
 type Phase = 'consent'|'opening'|'working'|'listening'|'stopping'|'paused'|'restart'|'reauth'|'practice'|'complete';
-type Runtime = {socket:PrivateVoiceSocket;playback:Playback;busy:boolean;stopping:boolean;interrupted:boolean};
+type Transcribe = (audio:Blob,signal:AbortSignal)=>Promise<string>;
+type Runtime = {socket:PrivateVoiceSocket;playback:Playback;busy:boolean;stopping:boolean;interrupted:boolean;mic?:PrivateMicrophone;transcribe?:Transcribe;capture?:AbortController};
 const restartKinds = new Set(['restart_required','accounting_error','authentication_required','disabled','closed']);
 const stopCommand = (text:string) => ['hold on','pause'].includes(text.trim().toLowerCase().replace(/[.!?]+$/,'').trim());
 
@@ -19,15 +21,20 @@ const stopCommand = (text:string) => ['hold on','pause'].includes(text.trim().to
 export function AgentXVoiceScreen({
   makeSocket=createPrivateVoiceSocket,
   makePlayback=createBrowserVoicePlayback,
-}: {makeSocket?:SocketFactory;makePlayback?:PlaybackFactory}={}) {
+  makeMicrophone=createPrivateMicrophone,
+  transcribe,
+}: {makeSocket?:SocketFactory;makePlayback?:PlaybackFactory;makeMicrophone?:()=>PrivateMicrophone;transcribe?:Transcribe}={}) {
   const runtime=useRef<Runtime|null>(null);
   const [phase,setPhase]=useState<Phase>('consent');
   const [frame,setFrame]=useState({text:'',speaking:false});
   const [message,setMessage]=useState('');
   const [notice,setNotice]=useState('');
+  const [audioState,setAudioState]=useState<'idle'|'capturing'|'transcribing'>('idle');
+  function releaseMic(r:Runtime){r.capture?.abort();r.capture=undefined;r.mic?.dispose();}
   function drop(r:Runtime){
     if(runtime.current!==r)return;
     runtime.current=null;
+    releaseMic(r);setAudioState('idle');
     // Stop local playback even if the socket has already failed. No late
     // frame or reply may update a new screen/session.
     void r.playback.interrupt().catch(()=>{});
@@ -35,7 +42,7 @@ export function AgentXVoiceScreen({
     setFrame({text:'',speaking:false});
     setMessage('');
   }
-  useEffect(()=>()=>{const r=runtime.current;runtime.current=null;if(r){void r.playback.interrupt().catch(()=>{});r.socket.dispose();}},[]);
+  useEffect(()=>()=>{const r=runtime.current;runtime.current=null;if(r){releaseMic(r);void r.playback.interrupt().catch(()=>{});r.socket.dispose();}},[]);
   function fail(r:Runtime,kind:string){
     if(runtime.current!==r)return;
     drop(r);
@@ -47,7 +54,7 @@ export function AgentXVoiceScreen({
     setPhase(r.interrupted?'paused':'listening');
   }
   async function turn(r:Runtime,request:()=>Promise<VoiceReply & {turnId?:string}>){
-    if(runtime.current!==r||r.busy||r.stopping)return;
+    if(runtime.current!==r||r.busy||r.stopping||r.capture)return;
     r.busy=true;r.interrupted=false;setPhase('working');setNotice('');
     try{
       let reply=await request();
@@ -83,6 +90,9 @@ export function AgentXVoiceScreen({
       catch(error){socket.dispose();throw error;}
       r={socket,playback,busy:false,stopping:false,interrupted:false};
       runtime.current=r;
+      // No microphone capture or browser-owned speech service without an
+      // explicitly mounted, reviewed private transcription adapter.
+      if(transcribe){r.mic=makeMicrophone();r.transcribe=transcribe;}
       const opened=await socket.open(true);
       if(runtime.current!==r)return;
       if(opened.kind!=='ready'){
@@ -113,13 +123,35 @@ export function AgentXVoiceScreen({
   }
   function submit(){
     const r=runtime.current,text=message.trim();
-    if(!r||!text||r.stopping)return;
+    if(!r||!text||r.stopping||r.capture)return;
     if(stopCommand(text)&&r.busy){setMessage('');void hold();return;}
     if(r.busy)return;
     setMessage('');
     void turn(r,()=>r.socket.submit(text));
   }
-  function resume(){const r=runtime.current;if(r&&!r.busy&&!r.stopping)void turn(r,()=>r.socket.resume());}
+  async function record(){
+    const r=runtime.current;
+    if(!r||!r.mic||!r.transcribe||r.busy||r.stopping||r.capture)return;
+    const capture=new AbortController();r.capture=capture;
+    const valid=()=>runtime.current===r&&r.capture===capture&&!capture.signal.aborted;
+    const clear=()=>{if(valid()){r.capture=undefined;setAudioState('idle');}};
+    setAudioState('capturing');setNotice('');
+    try{
+      const result=await r.mic.start();
+      if(!valid())return;
+      if(result.kind!=='audio'){
+        clear();setNotice(result.kind==='permission_denied'?'Microphone permission was denied. You can type your reply.':'No complete recording was available. Try again or type your reply.');return;
+      }
+      setAudioState('transcribing');
+      const text=(await r.transcribe(result.audio,capture.signal)).trim();
+      if(!valid())return;
+      clear();
+      if(!text||text.length>12000){setNotice('No complete spoken reply was recognized. Try again or type your reply.');return;}
+      void turn(r,()=>r.socket.submit(text));
+    }catch{if(valid()){clear();setNotice('Speech input is unavailable. Try again or type your reply.');}}
+  }
+  function cancelRecording(){const r=runtime.current;if(!r?.capture)return;r.capture.abort();r.capture=undefined;r.mic?.cancel();setAudioState('idle');}
+  function resume(){const r=runtime.current;if(r&&!r.busy&&!r.stopping&&!r.capture)void turn(r,()=>r.socket.resume());}
   function end(){
     const r=runtime.current;if(!r)return;
     drop(r);setNotice('The unfinished session will restart at its authored beginning when you return.');setPhase('restart');
@@ -140,14 +172,22 @@ export function AgentXVoiceScreen({
         <p role="status" className={styles.status}>{status}</p>
         <p className={styles.paragraph} aria-label="Current guide paragraph" aria-live="polite">{frame.text}</p>
       </div>
-      <p className={styles.fallback}>Microphone input is not connected in this preview. You can type a reply below.</p>
+      {runtime.current?.mic?<>
+        <p className={styles.fallback}>Speak after the guide pauses, or use Hold on / Pause before recording. Text remains available.</p>
+        <div className={styles.actions}>
+          {audioState==='idle'&&<button type="button" disabled={working} onClick={()=>void record()}>Speak reply</button>}
+          {audioState==='capturing'&&<button type="button" onClick={()=>runtime.current?.mic?.finish()}>Finish speaking</button>}
+          {audioState==='transcribing'&&<p role="status">Recognizing your reply…</p>}
+          {audioState!=='idle'&&<button type="button" onClick={cancelRecording}>Cancel recording</button>}
+        </div>
+      </>:<p className={styles.fallback}>Microphone input is not connected in this preview. You can type a reply below.</p>}
       <form className={styles.controls} onSubmit={e=>{e.preventDefault();submit();}}>
         <label htmlFor="agent-x-voice-reply">Your reply (text fallback)</label>
-        <textarea id="agent-x-voice-reply" rows={2} maxLength={12000} value={message} onChange={e=>setMessage(e.target.value)} disabled={phase==='stopping'}/>
+        <textarea id="agent-x-voice-reply" rows={2} maxLength={12000} value={message} onChange={e=>setMessage(e.target.value)} disabled={phase==='stopping'||audioState!=='idle'}/>
         <div className={styles.actions}>
-          <button type="submit" disabled={!message.trim()||phase==='stopping'||(working&&!stopCommand(message))}>Send</button>
+          <button type="submit" disabled={!message.trim()||phase==='stopping'||audioState!=='idle'||(working&&!stopCommand(message))}>Send</button>
           <button type="button" disabled={phase!=='working'} onClick={()=>void hold()}>Hold on / Pause</button>
-          {phase==='paused'&&<button type="button" onClick={resume}>Resume remaining passage</button>}
+          {phase==='paused'&&<button type="button" disabled={audioState!=='idle'} onClick={resume}>Resume remaining passage</button>}
           <button type="button" onClick={end}>End conversation</button>
         </div>
       </form>
