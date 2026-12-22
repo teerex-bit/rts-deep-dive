@@ -34,9 +34,10 @@ export function AgentXConversation({transport}:{transport:ParticipantTransport})
   const canOpen=['consent','restart','paused','practice'].includes(state.phase);
   return <section className={styles.panel}>
     <header>
-      <h1>{state.session?titles[state.session.sessionKey]:'Your guided conversation'}</h1>
+      <h1>SAI-RTS Formation Guide</h1>
+      {state.session && <p>{titles[state.session.sessionKey]}</p>}
     </header>
-    {state.phase==='consent' && <p>Begin a private guided conversation. This app records your session progress so you can return, not a saved transcript of your conversation.</p>}
+    {state.phase==='consent' && <p>Welcome. SAI is your live AI guide through the Reforming the Soul Formation curriculum. The curriculum was written by people and is fixed; SAI does not generate or change it. You may speak up, ask questions, or pause at any time. This app records your session progress so you can return, not a saved transcript of your conversation.</p>}
     {state.notice && <p role="status">{state.notice}</p>}
     {state.error && <p role="alert">{state.error}</p>}
     {canOpen && <button className="button" disabled={!!state.pending} onClick={()=>void perform('open')}>{state.pending==='open'?'Opening…':state.phase==='consent'?'Begin private conversation':state.phase==='practice'?'Check practice period':'Return to session'}</button>}
