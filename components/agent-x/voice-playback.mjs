@@ -1,7 +1,7 @@
 // Browser media playback; no speech synthesis, provider credentials or raw transcript persistence.
 export function createBrowserVoicePlayback({
   transport, onFrame=()=>{}, createAudio=()=>new Audio(),
-  createURL=bytes=>URL.createObjectURL(new Blob([bytes],{type:'audio/mpeg'})),
+  createURL=bytes=>URL.createObjectURL(new Blob([bytes],{type:bytes[0]===82&&bytes[1]===73&&bytes[2]===70&&bytes[3]===70?'audio/wav':'audio/mpeg'})),
   revokeURL=url=>URL.revokeObjectURL(url)
 }) {
   let active=null;

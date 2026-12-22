@@ -1,5 +1,6 @@
 'use client';
 import { AgentXVoiceScreen } from './AgentXVoiceScreen';
+import { createPrivateVoiceSocket } from './private-voice-socket.mjs';
 import { createPrivateMicrophone } from './private-microphone.mjs';
 import { encodePrivatePcm } from './private-pcm.mjs';
 
@@ -16,4 +17,4 @@ async function transcribe(audio:Blob,signal:AbortSignal){
   if(typeof body.text!=='string')throw new Error('Speech input unavailable');
   return body.text;
 }
-export function PrivateVoicePilot(){return <AgentXVoiceScreen makeMicrophone={()=>createPrivateMicrophone({maxDurationMs:15000})} transcribe={transcribe}/>;}
+export function PrivateVoicePilot({stone=false}:{stone?:boolean}={}){return <AgentXVoiceScreen makeSocket={stone?options=>createPrivateVoiceSocket({...options,candidate:'stone'}):undefined} makeMicrophone={()=>createPrivateMicrophone({maxDurationMs:15000})} transcribe={transcribe}/>;}

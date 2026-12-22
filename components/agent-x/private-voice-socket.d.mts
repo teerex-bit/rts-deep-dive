@@ -12,6 +12,7 @@ export interface PrivateVoiceSocket extends VoicePlaybackTransport {
 }
 export function createPrivateVoiceSocket(options?:{
  origin?:string;
+ candidate?:'baseline'|'stone';
  connect?:(url:string)=>WebSocket;
  setTimer?:(fn:()=>void,ms:number)=>unknown;
  clearTimer?:(id:unknown)=>void;

@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {captureStoneSpeech,stoneSession,pcmWav} from '../../server/services/agent-x-live-stone.mjs';
+const match=(a,b)=>a.trim()===b.trim();
+class MockSocket extends EventEmitter{
+  sent=[];terminate(){this.terminated=true;}
+  send(raw){const event=JSON.parse(raw);this.sent.push(event);if(event.type==='session.close')queueMicrotask(()=>this.message({type:'session.closed'}));}
+  message(e){this.emit('message',Buffer.from(JSON.stringify(e)),false);}
+}
+test('pinned model and voice, no recording',()=>{const m=stoneSession('Hello');assert.equal(m.session.model,'gpt-live-1.1');assert.equal(m.session.audio.output.voice,'stone');assert.equal(m.session.store,false);assert.match(m.session.instructions,/eternal optimist/);});
+test('captures exact transcript and closes before returning valid mono PCM WAV',async()=>{const s=new MockSocket();const out=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:0,timeoutMs:100});s.emit('open');s.message({type:'session.started'});s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1,2,3]).toString('base64')});s.message({type:'session.output_transcript.delta',delta:'Hello'});const wav=await out;assert.equal(wav.toString('ascii',0,4),'RIFF');assert.equal(wav.readUInt32LE(24),24000);assert.deepEqual([...wav.subarray(44)],[0,1,2,3]);assert.equal(s.sent.at(-1).type,'session.close');assert.ok(s.terminated);});
+test('fails closed when voice adds words',async()=>{const s=new MockSocket();const out=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:0,timeoutMs:10});s.emit('open');s.message({type:'session.started'});s.message({type:'session.output_transcript.delta',delta:'Hello there'});await assert.rejects(out,/timeout/);assert.ok(s.terminated);});
+test('rejects provider error, no audio returned',async()=>{const s=new MockSocket();const out=captureStoneSpeech('Hello',{connect:()=>s,match});s.emit('open');s.message({type:'error'});await assert.rejects(out,/rejected/);assert.ok(s.terminated);});
+test('invalid PCM rejected',()=>assert.throws(()=>pcmWav([Buffer.from([0])])));

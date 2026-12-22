@@ -2,12 +2,13 @@
 // A dropped connection invalidates the live conversation. Never replay a
 // possibly executed mutation or silently open a replacement session.
 export function createPrivateVoiceSocket({
-  origin=window.location.origin, connect=url=>new WebSocket(url),
+  origin=window.location.origin, candidate='baseline', connect=url=>new WebSocket(url),
   setTimer=(fn,ms)=>setTimeout(fn,ms), clearTimer=id=>clearTimeout(id),
   decode=base64=>Uint8Array.from(atob(base64),c=>c.charCodeAt(0)),
   onDisconnect=()=>{}, timeoutMs=90000
 }={}){
-  const endpoint=new URL('/api/agent-x/private/voice',origin);
+  if(candidate!=='baseline'&&candidate!=='stone')throw new Error('Unknown private voice candidate.');
+  const endpoint=new URL(candidate==='stone'?'/api/agent-x/private/voice-stone':'/api/agent-x/private/voice',origin);
   if(endpoint.protocol!=='https:'||endpoint.origin!==origin)throw new Error('Private voice requires a secure same-origin connection.');
   endpoint.protocol='wss:';
   let socket=null, dead=false, next=0, opening=null;
