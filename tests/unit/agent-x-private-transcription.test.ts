@@ -43,6 +43,20 @@ describe('bounded private transcription candidate',()=>{
   expect(f.settle).toHaveBeenCalledTimes(2);
   expect(f.settle).toHaveBeenLastCalledWith({kind:'not_dispatched',usage:null});
  });
+ it('uses canonical server PCM validation by default and rejects compressed input before spending',async()=>{
+  const f=fixture();
+  const run=createPrivateTranscriber({...f.deps,verifyAudio:undefined});
+  expect(await run(input,new AbortController().signal)).toEqual({kind:'invalid_audio'});
+  expect(f.reserve).not.toHaveBeenCalled();
+  const bytes=new Uint8Array(46),v=new DataView(bytes.buffer);
+  const tag=(offset:number,value:string)=>{for(let i=0;i<value.length;i++)bytes[offset+i]=value.charCodeAt(i);};
+  tag(0,'RIFF');v.setUint32(4,38,true);tag(8,'WAVE');tag(12,'fmt ');
+  v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);
+  tag(36,'data');v.setUint32(40,2,true);
+  expect(await run(bytes,new AbortController().signal)).toEqual({kind:'ready',text:'Hold on.'});
+  expect(f.reserve).toHaveBeenCalledWith({model:'gpt-transcribe',inputBytes:46,durationMs:1});
+ });
  it('does not dispatch without a reservation',async()=>{
   const f=fixture();
   const run=createPrivateTranscriber({...f.deps,budget:{reserve:async()=>null}});
