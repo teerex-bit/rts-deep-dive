@@ -1,8 +1,9 @@
 import {requestPrivateTranscription} from '../ai/agent-x-transcription-provider';
+import {verifyPrivatePcmAudio} from './agent-x-private-audio-validation';
 import type { PrivateTranscriptionBudget } from './agent-x-private-budget';
 
 // Candidate only; never mount until the private roster, isolated database,
-// server-side audio validation and reviewed provider policy are established.
+// reviewed capture profile and provider policy are established.
 // The verifier must fully decode/validate duration; client metadata is not
 // authoritative. Never pass through a client's claimed duration.
 type VerifiedAudio={bytes:Uint8Array;mime:'audio/webm'|'audio/ogg'|'audio/mp4'|'audio/wav';durationMs:number};
@@ -10,7 +11,7 @@ type Result={kind:'ready';text:string}|{kind:'disabled'|'authentication_required
 type Dependencies={
   enabled:boolean;deployment:string;model:string;apiKey:string;
   authorize:()=>Promise<boolean>;
-  verifyAudio:(input:Uint8Array,signal:AbortSignal)=>Promise<VerifiedAudio|null>;
+  verifyAudio?:(input:Uint8Array,signal:AbortSignal)=>Promise<VerifiedAudio|null>;
   budget:PrivateTranscriptionBudget;
   fetcher?:typeof fetch;
 };
@@ -25,7 +26,7 @@ export function createPrivateTranscriber(d:Dependencies){
     if(signal.aborted)return {kind:'cancelled'};
     if(!input.byteLength||input.byteLength>524288)return {kind:'invalid_audio'};
     let audio:VerifiedAudio|null;
-    try{audio=await d.verifyAudio(input.slice(),signal);}catch{return {kind:signal.aborted?'cancelled':'invalid_audio'};}
+    try{audio=await (d.verifyAudio??verifyPrivatePcmAudio)(input.slice(),signal);}catch{return {kind:signal.aborted?'cancelled':'invalid_audio'};}
     if(signal.aborted)return {kind:'cancelled'};
     if(!audio||!Object.hasOwn(extensions,audio.mime)||!audio.bytes.byteLength||audio.bytes.byteLength>524288||
        !Number.isSafeInteger(audio.durationMs)||audio.durationMs<1||audio.durationMs>20000)return {kind:'invalid_audio'};
