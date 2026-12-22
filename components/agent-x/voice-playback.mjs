@@ -66,12 +66,13 @@ export function createBrowserVoicePlayback({
     async playTurn(turnId){
       if(active)return {kind:'busy'};
       if(typeof turnId!=='string'||!turnId)return {kind:'invalid_message'};
-      const run={stopped:false,paragraph:'',stopClip:null,ack:null,interruption:null};
+      const run={stopped:false,paragraph:'',stopClip:null,ack:null,prefetch:null,interruption:null};
       active=run;
       try{
         for(let index=0;index<10000;index++){
           if(run.stopped)return {kind:'interrupted'};
-          const clip=await transport.render({turnId,index});
+          const clip=await (run.prefetch??transport.render({turnId,index}));
+          run.prefetch=null;
           if(run.stopped)return {kind:'interrupted'};
           if(clip?.kind!=='audio'){
             await stopRemote(run);
@@ -81,6 +82,9 @@ export function createBrowserVoicePlayback({
             !(clip.bytes instanceof Uint8Array)||!clip.bytes.length){
             await stopRemote(run);return {kind:'voice_unavailable'};
           }
+          // Start a single verified lookahead while the current clip plays.
+          // A failed prefetch is handled in order, never played or acknowledged.
+          if(clip.hasNext===true)run.prefetch=Promise.resolve(transport.render({turnId,index:index+1})).catch(()=>({kind:'restart_required'}));
           const outcome=await playClip(run,clip);
           show(run,false);
           if(outcome!=='ended'||run.stopped)return {kind:'interrupted'};
@@ -98,6 +102,9 @@ export function createBrowserVoicePlayback({
       }catch{
         await stopRemote(run);return {kind:'restart_required'};
       }finally{
+        // Keep the turn busy until any interrupted provider work settles so
+        // Resume cannot race its accounting/commit. Sound stops immediately.
+        if(run.prefetch)await run.prefetch.catch(()=>{});
         if(active===run)active=null;
       }
     },

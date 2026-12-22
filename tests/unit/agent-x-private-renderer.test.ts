@@ -14,6 +14,11 @@ describe('private voice fidelity',()=>{
   const fetcher=vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(new Uint8Array(64).fill(1))).mockResolvedValueOnce(Response.json({text:"Welcome to R T S. I'm sigh."}));
   const r=await createPrivateRenderer('test-key',fetcher).render("Welcome to RTS. I'm SAI.");
   expect(r.kind).toBe('success');
+  const voice=JSON.parse(String(fetcher.mock.calls[0][1]?.body));
+  expect(voice.input).toBe("Welcome to RTS. I'm Sigh.");
+  expect(voice.voice).toBe('onyx');
+  expect(voice.instructions).toContain('varied pitch');
+  expect(sameSpokenWords('SAI','say')).toBe(false);
   const form=fetcher.mock.calls[1][1]?.body as FormData;
   expect(form.get('model')).toBe('gpt-transcribe');expect(form.get('response_format')).toBe('json');
   expect(String(form.get('prompt'))).not.toContain("Welcome to RTS");

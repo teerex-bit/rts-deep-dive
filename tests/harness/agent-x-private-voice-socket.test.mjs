@@ -50,8 +50,8 @@ test('explicit consent opens one secure connection; concurrent interrupt is not 
 test('audio is decoded only for the exact issued request; no playback acknowledgement invented',async()=>{
   const h=harness();await h.open();
   const audio=h.transport.render({turnId:'turn-1',index:0});await Promise.resolve();
-  h.socket.reply({id:h.socket.sent.at(-1).id,kind:'audio',turnId:'turn-1',index:0,text:'First paragraph.',base64:'AQID'});
-  assert.deepEqual(await audio,{kind:'audio',turnId:'turn-1',index:0,text:'First paragraph.',bytes:new Uint8Array([1,2,3])});
+  h.socket.reply({id:h.socket.sent.at(-1).id,kind:'audio',turnId:'turn-1',index:0,text:'First paragraph.',hasNext:true,base64:'AQID'});
+  assert.deepEqual(await audio,{kind:'audio',turnId:'turn-1',index:0,text:'First paragraph.',bytes:new Uint8Array([1,2,3]),hasNext:true});
   assert.equal(h.socket.sent.length,2);
   const ack=h.transport.acknowledge({turnId:'turn-1',index:0});await Promise.resolve();
   h.socket.reply({id:h.socket.sent.at(-1).id,kind:'delivered'});

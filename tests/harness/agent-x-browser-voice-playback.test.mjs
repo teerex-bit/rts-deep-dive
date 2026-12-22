@@ -54,3 +54,32 @@ test('media error never acknowledges, and interrupts remote delivery',async()=>{
  const f=fixture(),p=f.player.playTurn('five');await until(()=>f.audio.length===1);f.audio[0].emit('error');
  assert.equal((await p).kind,'restart_required');assert.equal(f.acks.length,0);assert.equal(f.interrupts(),1);
 });
+
+test('next audio is requested while current audio plays, but only acknowledged after ended',async()=>{
+ const f=fixture(),calls=[];let release;
+ const original=f.transport.render;
+ f.transport.render=async args=>{
+  calls.push(args.index);
+  if(args.index===1)await new Promise(r=>release=r);
+  return {...await original(args),hasNext:args.index<2};
+ };
+ const p=f.player.playTurn('prefetch');await until(()=>f.audio.length===1&&!!release);
+ assert.deepEqual(calls,[0,1]);assert.equal(f.acks.length,0);
+ f.audio[0].emit('ended');await until(()=>f.acks.length===1);
+ assert.equal(f.audio.length,1);release();await until(()=>f.audio.length===2);
+ f.audio[1].emit('ended');await until(()=>f.audio.length===3);
+ f.audio[2].emit('ended');assert.equal((await p).kind,'delivered');
+ assert.deepEqual(calls,[0,1,2]);
+});
+test('interrupt stops current sound and drains pending lookahead without playing it',async()=>{
+ const f=fixture();let release;
+ const original=f.transport.render;
+ f.transport.render=async args=>{
+  if(args.index===1)await new Promise(r=>release=r);
+  return {...await original(args),hasNext:args.index<2};
+ };
+ const p=f.player.playTurn('interrupt-prefetch');await until(()=>f.audio.length===1&&!!release);
+ await f.player.interrupt();assert.equal(f.audio[0].paused,true);
+ release();assert.equal((await p).kind,'interrupted');
+ assert.equal(f.audio.length,1);assert.equal(f.acks.length,0);
+});

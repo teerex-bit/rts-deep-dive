@@ -107,7 +107,7 @@ export function createAgentXVoiceConnection(deps:Dependencies){
       if(result.kind==='closed'){dispose();return fail('closed');}
       if(result.kind==='authentication_required'||result.kind==='accounting_error'||result.kind==='restart_required'){dispose();return fail(result.kind);}
       if(result.kind==='ready')return reply(r.id,{kind:'ready',turnId:result.turnId});
-      if(result.kind==='audio')return reply(r.id,{kind:'audio',turnId:result.turnId,index:result.index,text:result.text,base64:Buffer.from(result.bytes).toString('base64')});
+      if(result.kind==='audio')return reply(r.id,{kind:'audio',turnId:result.turnId,index:result.index,text:result.text,hasNext:result.hasNext,base64:Buffer.from(result.bytes).toString('base64')});
       return fail(result.kind);
     }catch{dispose();return fail('restart_required');}
   }

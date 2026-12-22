@@ -45,7 +45,7 @@ export function createPrivateVoiceSocket({
         if(entry.action!=='render'||r.turnId!==entry.turnId||r.index!==entry.index||typeof r.text!=='string'||!r.text.trim()||typeof r.base64!=='string')throw new Error();
         const bytes=decode(r.base64);
         if(!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>2000000)throw new Error();
-        reply={...reply,turnId:r.turnId,index:r.index,text:r.text,bytes};
+        reply={...reply,turnId:r.turnId,index:r.index,text:r.text,bytes,...(typeof r.hasNext==='boolean'?{hasNext:r.hasNext}:{})};
       }else if(r.kind==='practice_pending'){
         if(entry.action!=='open'||(r.unlockAt!==null&&(typeof r.unlockAt!=='string'||!Number.isFinite(Date.parse(r.unlockAt)))))throw new Error();
         reply={...reply,unlockAt:r.unlockAt};

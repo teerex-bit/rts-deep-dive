@@ -23,14 +23,14 @@ export async function openPrivateVoiceSession(input, deps) {
   try { binding = await deps.authorize(input.handle); } catch { return result('authentication_required'); }
   if (!binding || typeof binding.actorId !== 'string' || !Number.isSafeInteger(binding.revision) || binding.revision < 0) return result('authentication_required');
   const identity = Object.freeze({actorId:binding.actorId,revision:binding.revision,handle:input.handle});
-  let active = true, busy = false, current = null, clip = null, interrupted = false, openingStarted = false;
-  const usedInputs = new Set();
+  let active = true, busy = false, current = null, rendering = false, interrupted = false, openingStarted = false;
+  const usedInputs = new Set(), clips = new Map();
   const same = b => b?.actorId === identity.actorId && b?.revision === identity.revision;
   async function valid() {
     if (!active) return false;
     try { const check = await deps.authorize(identity.handle); return active && same(check); } catch { return false; }
   }
-  function wipe() { active = false; clip = null; current = null; usedInputs.clear(); }
+  function wipe() { active = false; clips.clear(); current = null; usedInputs.clear(); }
   async function execute(action) {
     if (!await valid()) { wipe(); return result('authentication_required'); }
     if (busy) return result('busy');
@@ -46,7 +46,7 @@ export async function openPrivateVoiceSession(input, deps) {
     // Call only for this app-verified actor, revision and prepared turn. This does not complete a lesson.
     await deps.guide.commitDelivery(identity, { turnId: delivery.turnId, state: delivery.state,
       deliveredText: delivery.deliveredText, undeliveredText: delivery.undeliveredText });
-    current = null; clip = null;
+    current = null; clips.clear();
     if (!await valid()) { wipe(); return result('authentication_required'); }
     return result('delivered');
   }
@@ -93,9 +93,14 @@ export async function openPrivateVoiceSession(input, deps) {
     },
     render({turnId,index} = {}) {
       return execute(async () => {
-        const next = current?.nextChunk();
-        if (!next || next.turnId !== turnId || next.index !== index) return result('stale_chunk');
-        if (clip?.turnId === turnId && clip.index === index) return {...clip, bytes: clip.bytes.slice()};
+        const actual = current?.nextChunk();
+        const ahead = current?.lookAhead();
+        const next = actual?.index===index ? actual : clips.has(actual?.index) && ahead?.index===index ? ahead : null;
+        if (!next || next.turnId !== turnId) return result('stale_chunk');
+        const cached = clips.get(index);
+        if (cached) return {...cached, bytes: cached.bytes.slice()};
+        rendering = true;
+        try {
         // Reserve for every new rendering before provider call; adapter owns concrete prices and cap.
         const reservation = await deps.budget.reserve(identity,{turnId,index,inputCharacters:next.text.length});
         if (!reservation) return result('budget_blocked');
@@ -122,18 +127,34 @@ export async function openPrivateVoiceSession(input, deps) {
         if (rendered.kind !== 'success' || rendered.verified !== true || rendered.transcript !== next.text ||
             !(rendered.bytes instanceof Uint8Array) || !rendered.bytes.length ||
             rendered.bytes.length > (deps.maxClipBytes ?? 2_000_000)) {
-          current.interrupt(); await flush(); return result('voice_unavailable');
+          // A failed prefetched clip must not cancel the preceding clip that
+          // is still playing. The client stops after acknowledging that clip.
+          if (current.nextChunk()?.index===index) { current.interrupt(); await flush(); }
+          return result('voice_unavailable');
         }
-        clip = {kind:'audio',turnId,index,text:next.text,bytes:rendered.bytes.slice()};
+        const clip = {kind:'audio',turnId,index,text:next.text,hasNext:current.hasNext(index),bytes:rendered.bytes.slice()};
+        clips.set(index,clip);
         return {...clip, bytes: clip.bytes.slice()};
+        } finally { rendering=false; }
       });
     },
-    acknowledge({turnId,index} = {}) {
+    async acknowledge({turnId,index} = {}) {
+      const record = () => {
+        // Acknowledge only a verified issued clip in exact playback order.
+        const clip = clips.get(index);
+        if (!clip || clip.turnId !== turnId || !current?.acknowledge({turnId,index})) return false;
+        clips.delete(index);
+        return true;
+      };
+      if (!await valid()) { wipe(); return result('authentication_required'); }
+      if (busy && rendering) {
+        // A current clip may finish while the next one is being verified.
+        // It cannot be the final clip if a legitimate lookahead is running.
+        if (!current?.lookAhead() || !record()) return result('invalid_ack');
+        return result('acknowledged');
+      }
       return execute(async () => {
-        // Acknowledge only a verified rendered clip that this session actually issued.
-        if (!clip || clip.turnId !== turnId || clip.index !== index ||
-            !current?.acknowledge({turnId,index})) return result('invalid_ack');
-        clip = null;
+        if (!record()) return result('invalid_ack');
         if (current.getResult().state === 'complete') return flush();
         return result('acknowledged');
       });
@@ -142,7 +163,7 @@ export async function openPrivateVoiceSession(input, deps) {
       // Can interrupt while provider renders or generation is in flight. The client stops playback
       // immediately. Reserved usage is settled by the outstanding operation, not by this handler.
       if (!await valid()) { wipe(); return result('authentication_required'); }
-      interrupted = true; clip = null;
+      interrupted = true; clips.clear();
       if (current) current.interrupt();
       if (busy) return result('interrupt_pending');
       // Serialize this commit too (two simultaneous interrupt/close events must not duplicate it).

@@ -12,6 +12,8 @@ export type DeliveryResult = Readonly<{
 }>;
 export interface VoiceDelivery {
   nextChunk(): VoiceChunk | null;
+  lookAhead(): VoiceChunk | null;
+  hasNext(index:number): boolean;
   acknowledge(event: PlaybackAck): boolean;
   interrupt(): void;
   getResult(): DeliveryResult;

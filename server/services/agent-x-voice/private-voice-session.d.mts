@@ -27,7 +27,7 @@ export interface VoiceDependencies {
   maxClipBytes?:number;
 }
 export type Failure={kind:PilotFailure};
-export type VoiceResult = Failure | {kind:'ready';turnId:string} | {kind:'audio';turnId:string;index:number;text:string;bytes:Uint8Array} |
+export type VoiceResult = Failure | {kind:'ready';turnId:string} | {kind:'audio';turnId:string;index:number;text:string;hasNext:boolean;bytes:Uint8Array} |
   {kind:'delivered'|'acknowledged'|'interrupted'|'closed'};
 export interface VoiceSession {
   kind:'ready';

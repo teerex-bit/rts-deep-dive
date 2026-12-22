@@ -13,6 +13,14 @@ export function createVoiceDelivery({turnId, text, chunks}) {
       if (state !== 'playing') return null;
       return {turnId, index: delivered, text: source[delivered]};
     },
+    // One bounded lookahead; reading it does not advance delivery.
+    lookAhead() {
+      if (state !== 'playing' || delivered + 1 >= source.length) return null;
+      return {turnId,index:delivered+1,text:source[delivered+1]};
+    },
+    hasNext(index) {
+      return state === 'playing' && Number.isInteger(index) && index >= delivered && index + 1 < source.length;
+    },
     acknowledge(event) {
       if (state !== 'playing' || event?.turnId !== turnId ||
           !Number.isInteger(event?.index) || event.index !== delivered) return false;

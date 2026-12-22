@@ -22,10 +22,13 @@ const failure=(stage:string,status?:number)=>{
 export function createPrivateRenderer(apiKey:string,fetcher:typeof fetch=fetch):VoiceDependencies['renderer']{
   return {async render(text){
     if(process.env.VERCEL_ENV!=='preview'||!apiKey||!text.trim()||text.length>300)return {kind:'provider_error'};
+    // Preserve the existing reviewed 300-character provider envelope.
+    const phonetic=text.replace(/\bSAI\b/gi,'Sigh');
+    const speechInput=phonetic.length<=300?phonetic:text;
     try{
       const response=await fetcher('https://api.openai.com/v1/audio/speech',{
         method:'POST',headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(45000),
-        body:JSON.stringify({model:'gpt-4o-mini-tts',voice:'onyx',input:text,response_format:'mp3',instructions:'Speak with a smooth, low, warm male-sounding voice and a soft, natural English accent (gentle contemporary southern English pronunciation). Use relaxed conversational pacing, meaningful pauses and restrained emphasis. Keep the accent subtle, not affected or theatrical; do not exaggerate the depth. Speak all supplied words without adding, deleting or paraphrasing any.'})
+        body:JSON.stringify({model:'gpt-4o-mini-tts',voice:'onyx',input:speechInput,response_format:'mp3',instructions:'Speak as a warm, engaged human guide in a smooth, low male voice with a gentle, natural English accent. Use lively, varied pitch, subtle emotional warmth, natural rising and falling intonation, and clear emphasis on important words. Maintain a fluid everyday conversational pace: connect sentences naturally, use only brief punctuation pauses, and do not leave silence at the beginning or end. Avoid monotonous, slow, solemn, robotic or exaggerated delivery. The name SAI (or Sigh) is pronounced exactly like sigh, rhyming with high, never like say. Speak all supplied words without adding, deleting or paraphrasing any.'})
       });
       if(!response.ok)return failure('synthesis_http',response.status);
       const bytes=new Uint8Array(await response.arrayBuffer());

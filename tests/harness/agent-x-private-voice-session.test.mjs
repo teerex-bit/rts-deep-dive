@@ -128,3 +128,37 @@ test('standalone interruption commands stop playback without becoming guide inpu
  assert.deepEqual(await s.submit({inputId:'question',transcript:'Why should I pause before reacting?'}),{kind:'ready',turnId:'t3'});
  assert.deepEqual(f.prepares[2].event,{kind:'participant',inputId:'question',transcript:'Why should I pause before reacting?'});
 });
+
+test('bounded lookahead overlaps playback, permits current ack, never acknowledges future clip early',async()=>{
+ let release,called=false;
+ const f=fixture({renderer:{async render(text){if(text==='Second.'){called=true;await new Promise(r=>release=r);}return{kind:'success',verified:true,transcript:text,bytes:Uint8Array.from([1])};}}});
+ const s=await ready(f);await s.begin('opening-1');
+ assert.equal((await s.render({turnId:'t1',index:1})).kind,'stale_chunk');
+ const first=await s.render({turnId:'t1',index:0});assert.equal(first.hasNext,true);
+ const pending=s.render({turnId:'t1',index:1});
+ while(!called)await new Promise(r=>setImmediate(r));
+ assert.deepEqual(await s.acknowledge({turnId:'t1',index:1}),{kind:'invalid_ack'});
+ assert.deepEqual(await s.acknowledge({turnId:'t1',index:0}),{kind:'acknowledged'});
+ release();const second=await pending;assert.equal(second.hasNext,false);
+ assert.deepEqual(await s.acknowledge({turnId:'t1',index:1}),{kind:'delivered'});
+ assert.equal(f.commits[0].delivery.deliveredText,'First. Second.');
+});
+test('interrupt during lookahead retains only acknowledged prefix and settles reserved spend',async()=>{
+ let release,called=false;
+ const f=fixture({renderer:{async render(text){if(text==='Second.'){called=true;await new Promise(r=>release=r);}return{kind:'success',verified:true,transcript:text,bytes:Uint8Array.from([1])};}}});
+ const s=await ready(f);await s.begin('opening-1');await s.render({turnId:'t1',index:0});
+ const pending=s.render({turnId:'t1',index:1});while(!called)await new Promise(r=>setImmediate(r));
+ await s.acknowledge({turnId:'t1',index:0});
+ assert.deepEqual(await s.interrupt(),{kind:'interrupt_pending'});release();
+ assert.deepEqual(await pending,{kind:'interrupted'});assert.equal(f.commits[0].delivery.deliveredText,'First. ');
+ assert.equal(f.counts().settlements,2);
+});
+
+test('failed lookahead never invalidates still-playing verified predecessor',async()=>{
+ const f=fixture({renderer:{async render(text){return text==='Second.'?{kind:'provider_error'}:{kind:'success',verified:true,transcript:text,bytes:Uint8Array.from([1])};}}});
+ const s=await ready(f);await s.begin('opening-1');await s.render({turnId:'t1',index:0});
+ assert.deepEqual(await s.render({turnId:'t1',index:1}),{kind:'voice_unavailable'});
+ assert.deepEqual(await s.acknowledge({turnId:'t1',index:0}),{kind:'acknowledged'});
+ assert.deepEqual(await s.interrupt(),{kind:'interrupted'});
+ assert.equal(f.commits[0].delivery.deliveredText,'First. ');
+});
