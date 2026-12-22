@@ -79,7 +79,10 @@ export function createAgentXVoiceConnection(deps:Dependencies){
             },
             guide:{
               prepare:(_binding,event)=>entry.prepareVoice(event),
-              commitDelivery:(_binding,delivery)=>entry.commitVoiceDelivery(delivery),
+              commitDelivery:(_binding,delivery)=>{
+                if(delivery.state!=='complete'&&delivery.state!=='interrupted')throw new Error('Voice delivery is not terminal.');
+                return entry.commitVoiceDelivery({...delivery,state:delivery.state});
+              },
             },
           });
           if(session.kind!=='ready'||!await allowed()){dispose();return fail('authentication_required');}
