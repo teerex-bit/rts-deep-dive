@@ -8,7 +8,7 @@ class MockSocket extends EventEmitter{
   send(raw){const event=JSON.parse(raw);this.sent.push(event);if(event.type==='session.close')queueMicrotask(()=>this.message({type:'session.closed'}));}
   message(e){this.emit('message',Buffer.from(JSON.stringify(e)),false);}
 }
-test('pinned model and voice, no recording',()=>{const m=stoneSession('Hello');assert.equal(m.session.model,'gpt-live-1.1');assert.equal(m.session.audio.output.voice,'stone');assert.equal(m.session.store,false);assert.match(m.session.instructions,/eternal optimist/);});
+test('pinned model and voice, no recording',()=>{const m=stoneSession();assert.equal(m.session.model,'gpt-live-1.1');assert.equal(m.session.audio.output.voice,'stone');assert.equal(m.session.store,false);assert.match(m.session.instructions,/eternal optimist/);});
 test('captures exact transcript and closes before returning valid mono PCM WAV',async()=>{const s=new MockSocket();const out=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:0,timeoutMs:100});s.emit('open');s.message({type:'session.started'});s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1,2,3]).toString('base64')});s.message({type:'session.output_transcript.delta',delta:'Hello'});const wav=await out;assert.equal(wav.toString('ascii',0,4),'RIFF');assert.equal(wav.readUInt32LE(24),24000);assert.deepEqual([...wav.subarray(44)],[0,1,2,3]);assert.equal(s.sent.at(-1).type,'session.close');assert.ok(s.terminated);});
 test('fails closed when voice adds words',async()=>{const s=new MockSocket();const out=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:0,timeoutMs:10});s.emit('open');s.message({type:'session.started'});s.message({type:'session.output_transcript.delta',delta:'Hello there'});await assert.rejects(out,/timeout/);assert.ok(s.terminated);});
 test('rejects provider error, no audio returned',async()=>{const s=new MockSocket();const out=captureStoneSpeech('Hello',{connect:()=>s,match});s.emit('open');s.message({type:'error'});await assert.rejects(out,/rejected/);assert.ok(s.terminated);});
@@ -90,4 +90,18 @@ test('capture timeout distinguishes a session that never started, absent audio a
   await check([started],/timeout: no audio/);
   await check([started,audio],/timeout: no transcript/);
   await check([started,audio,transcript],/timeout: transcript mismatch/);
+});
+
+
+test('sends the prescribed passage once via the documented instruction command after session.started',async()=>{
+  const s=new MockSocket();const out=captureStoneSpeech('Hello SAI',{connect:()=>s,match,tailMs:0,timeoutMs:100});
+  s.emit('open');assert.deepEqual(s.sent.map(e=>e.type),['session.start']);
+  assert.ok(!JSON.stringify(s.sent[0].session.input??[]).includes('Hello Sigh'));
+  s.message({type:'session.started'});s.message({type:'session.started'});
+  const commands=s.sent.filter(e=>e.type==='session.instructions.append');
+  assert.equal(commands.length,1);assert.equal(commands[0].delegation_id,null);assert.match(commands[0].content,/Immediately.*English/);assert.match(commands[0].content,/"Hello Sigh"/);
+  assert.ok(s.sent.some(e=>e.type==='session.input_audio.append'));
+  s.message({type:'session.instructions.appended',client_event_id:commands[0].event_id});
+  s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1]).toString('base64')});s.message({type:'session.output_transcript.delta',delta:'Hello SAI'});
+  const wav=await out;assert.equal(wav.toString('ascii',0,4),'RIFF');assert.ok(s.terminated);
 });
