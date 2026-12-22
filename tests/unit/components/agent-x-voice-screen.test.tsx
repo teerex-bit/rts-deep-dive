@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react';
 import { cleanup,fireEvent,render,screen,waitFor,act } from '@testing-library/react';
 import { afterEach,describe,expect,it,vi } from 'vitest';
 import { AgentXVoiceScreen } from '../../../components/agent-x/AgentXVoiceScreen';
@@ -108,5 +109,51 @@ describe('explicit private microphone adapter',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Begin private conversation'}));await screen.findByText('Your turn');
     expect(makeMicrophone).not.toHaveBeenCalled();
     expect(screen.queryByRole('button',{name:'Speak reply'})).not.toBeInTheDocument();
+  });
+});
+
+
+describe('private Stone hands-free input',()=>{
+  function listening(){
+    let handlers!:Parameters<NonNullable<ComponentProps<typeof AgentXVoiceScreen>['makeHandsFree']>>[0];
+    const mic={start:vi.fn(async()=>true),enable:vi.fn(),dispose:vi.fn()};
+    const makeHandsFree=vi.fn((options:typeof handlers)=>{handlers=options;return mic;});
+    return {mic,makeHandsFree,speechStart:()=>handlers.onStart(),speechEnd:(audio:Blob)=>handlers.onAudio(audio)};
+  }
+  it('stops playback on the onset, waits for interrupted SAI work, and sends one recognized utterance only to the existing guide',async()=>{
+    const f=fixture(),h=listening();
+    let finishOpening!:(r:{kind:string;turnId:string})=>void;
+    f.socket.begin.mockImplementationOnce(()=>new Promise(r=>finishOpening=r));
+    const transcribe=vi.fn(async (_audio:Blob,_signal:AbortSignal)=>'What does that mean?');
+    render(<AgentXVoiceScreen makeSocket={f.makeSocket} makePlayback={f.makePlayback} handsFree makeHandsFree={h.makeHandsFree} transcribe={transcribe}/>);
+    expect(h.mic.start).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Begin hands-free conversation'}));
+    await waitFor(()=>expect(f.socket.begin).toHaveBeenCalledOnce());
+    act(()=>{expect(h.speechStart()).toBe(true);});
+    await waitFor(()=>expect(f.playback.interrupt).toHaveBeenCalledOnce());
+    expect(transcribe).not.toHaveBeenCalled();
+    const audio=new Blob(['bounded speech'],{type:'audio/wav'});
+    await act(async()=>h.speechEnd(audio));
+    expect(transcribe).toHaveBeenCalledWith(audio,expect.any(AbortSignal));
+    expect(f.socket.submit).not.toHaveBeenCalled();
+    await act(async()=>finishOpening({kind:'ready',turnId:'opening'}));
+    await waitFor(()=>expect(f.socket.submit).toHaveBeenCalledWith('What does that mean?'));
+    expect(f.socket.submit).toHaveBeenCalledOnce();
+    expect(f.playback.playTurn).not.toHaveBeenCalledWith('opening');
+    await waitFor(()=>expect(f.playback.playTurn).toHaveBeenCalledWith('reply'));
+    act(()=>f.disconnect());expect(h.mic.dispose).toHaveBeenCalledOnce();
+  });
+  it('aborts transcription and discards late results on disconnect',async()=>{
+    const f=fixture(),h=listening();
+    let recognized!:(text:string)=>void;
+    const transcribe=vi.fn((_audio:Blob,_signal:AbortSignal)=>new Promise<string>(r=>recognized=r));
+    render(<AgentXVoiceScreen makeSocket={f.makeSocket} makePlayback={f.makePlayback} handsFree makeHandsFree={h.makeHandsFree} transcribe={transcribe}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Begin hands-free conversation'}));await screen.findByText('Your turn');
+    act(()=>{expect(h.speechStart()).toBe(true);h.speechEnd(new Blob(['audio'],{type:'audio/wav'}));});
+    await waitFor(()=>expect(transcribe).toHaveBeenCalledOnce());
+    const signal=transcribe.mock.calls[0]![1];
+    act(()=>f.disconnect());expect(signal.aborted).toBe(true);
+    await act(async()=>recognized('Discard this'));
+    expect(f.socket.submit).not.toHaveBeenCalled();
   });
 });
