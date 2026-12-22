@@ -1,7 +1,7 @@
 import { requestPrivateTranscription } from './agent-x-transcription-provider';
 import type { VoiceDependencies } from '../services/agent-x-voice/private-voice-session.mjs';
 
-// The Dec 21 recordings used this exact synthesis model and voice.
+// Keep the Dec 21 synthesis model; the founder selected Onyx for this live pilot.
 // Independent speech recognition must agree before playback is released.
 // A recognizer is an imperfect fidelity check; it is not proof of human hearing.
 function words(s:string){
@@ -25,7 +25,7 @@ export function createPrivateRenderer(apiKey:string,fetcher:typeof fetch=fetch):
     try{
       const response=await fetcher('https://api.openai.com/v1/audio/speech',{
         method:'POST',headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(45000),
-        body:JSON.stringify({model:'gpt-4o-mini-tts',voice:'coral',input:text,response_format:'mp3',instructions:'Speak naturally, warmly, and conversationally, with meaningful pauses and restrained emphasis. Speak all supplied words without adding, deleting or paraphrasing any.'})
+        body:JSON.stringify({model:'gpt-4o-mini-tts',voice:'onyx',input:text,response_format:'mp3',instructions:'Speak with a smooth, low, warm male-sounding voice, natural conversational pacing, meaningful pauses and restrained emphasis. Do not exaggerate the depth or sound theatrical. Speak all supplied words without adding, deleting or paraphrasing any.'})
       });
       if(!response.ok)return failure('synthesis_http',response.status);
       const bytes=new Uint8Array(await response.arrayBuffer());

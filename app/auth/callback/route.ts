@@ -85,9 +85,11 @@ export async function POST(request: NextRequest) {
   }
   if (action === 'sign-up') {
     const pkce = await createPkcePair();
+    const redirectTo = new URL('/auth/callback', request.url);
+    if (request.nextUrl.searchParams.has('next')) redirectTo.searchParams.set('next', destination(request));
     const session = await auth.signUp({
       ...input,
-      emailRedirectTo: new URL('/auth/callback?next='+encodeURIComponent(destination(request)), request.url).toString(),
+      emailRedirectTo: redirectTo.toString(),
       codeChallenge: pkce.challenge,
     });
     const response = session

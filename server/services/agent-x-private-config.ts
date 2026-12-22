@@ -35,7 +35,7 @@ export async function privatePilotConfig(){
     const model=process.env.RTS_AGENT_X_PRIVATE_MODEL;
     const maxOutputTokens=Number(process.env.RTS_AGENT_X_PRIVATE_MAX_OUTPUT_TOKENS);
     const voiceProfile=process.env.RTS_AGENT_X_PRIVATE_VOICE_PROFILE;
-    if(!email||!apiKey||model!=='gpt-5.2'||maxOutputTokens!==4096||voiceProfile!=='gpt-4o-mini-tts:coral:verified-v1'){console.warn('SAI config: required runtime flags or provider missing');return null;}
+    if(!email||!apiKey||model!=='gpt-5.2'||maxOutputTokens!==4096||voiceProfile!=='gpt-4o-mini-tts:onyx:verified-v1'){console.warn('SAI config: required runtime flags or provider missing');return null;}
     if(!pool){const ca=await supabaseRoot();url.searchParams.delete('sslmode');pool??=new pg.Pool({connectionString:url.toString(),ssl:{ca,rejectUnauthorized:true,servername:url.hostname},max:3,connectionTimeoutMillis:5000,idleTimeoutMillis:10000});}
     const database=pool;
     const budgets=createPrivatePilotBudgets(database,{enabled:true,deployment:'preview',voiceProfile});
