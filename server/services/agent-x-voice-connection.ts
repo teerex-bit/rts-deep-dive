@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { openPrivateVoiceSession, type VoiceDependencies, type VoiceSession } from './agent-x-voice/private-voice-session.mjs';
 import type { createAgentXTextSession } from './agent-x-text-session';
+import type { startAgentXPilot } from './agent-x-pilot-entry';
 
 type Engine = Extract<Awaited<ReturnType<typeof createAgentXTextSession>>, {kind:'ready'}>;
 type Dependencies = Pick<VoiceDependencies,'budget'|'renderer'|'maxClipBytes'> & {
@@ -9,7 +10,7 @@ type Dependencies = Pick<VoiceDependencies,'budget'|'renderer'|'maxClipBytes'> &
   // The host must independently verify the signed-in actor against its private
   // roster on every call, not just accept a WebSocket upgrade or a client ID.
   authorizeActor:()=>Promise<string|null>;
-  start:()=>Promise<Awaited<ReturnType<typeof createAgentXTextSession>>>;
+  start:()=>Promise<Awaited<ReturnType<typeof startAgentXPilot>>>;
 };
 type Request = {id:string;action:'open';consent:true}
  | {id:string;action:'begin'|'resume'|'interrupt'|'close'}
@@ -61,6 +62,9 @@ export function createAgentXVoiceConnection(deps:Dependencies){
           owner=await deps.authorizeActor();
           if(!owner||closed){dispose();return fail('authentication_required');}
           const entry=await deps.start();
+          // The socket may have disconnected while sources/checkpoint were
+          // loading. A late-created engine must never remain live or leak.
+          if(closed){if(entry.kind==='ready')entry.close();return fail('authentication_required');}
           if(entry.kind!=='ready'){
             owner=null;
             if(entry.kind==='practice_pending')return reply(r.id,{kind:entry.kind,unlockAt:entry.unlockAt});

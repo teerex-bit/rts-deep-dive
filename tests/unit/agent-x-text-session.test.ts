@@ -192,6 +192,22 @@ describe('connection-scoped voice bridge against the actual engine',()=>{
     expect(f.provider.respond).not.toHaveBeenCalled();
     expect(await send('again','open',{consent:true})).toMatchObject({kind:'restart_required'});
   });
+  it('closes a late engine created after the socket was disposed during opening',async()=>{
+    const {createAgentXVoiceConnection}=await import('../../server/services/agent-x-voice-connection');
+    const f=fixture(),entry=await createAgentXTextSession(f.deps);
+    if(entry.kind!=='ready')throw new Error('Expected engine');
+    const close=vi.spyOn(entry,'close');
+    let finish!:(r:typeof entry)=>void;
+    const start=vi.fn(()=>new Promise<typeof entry>(r=>{finish=r;}));
+    const c=createAgentXVoiceConnection({enabled:true,deployment:'preview',authorizeActor:async()=>actor,start,
+      renderer:{render:async()=>({kind:'provider_error'})},budget:{reserve:async()=>null}});
+    const pending=c.receive(JSON.stringify({id:'o',action:'open',consent:true}));
+    await vi.waitFor(()=>expect(start).toHaveBeenCalledOnce());
+    c.dispose();finish(entry);
+    expect(await pending).toMatchObject({kind:'authentication_required'});
+    expect(close).toHaveBeenCalledOnce();
+    expect(f.provider.respond).not.toHaveBeenCalled();
+  });
   it('disconnect invalidates an in-flight model result without returning generated text',async()=>{
     const {f,c,send}=await connection();
     await send('o','open',{consent:true});
