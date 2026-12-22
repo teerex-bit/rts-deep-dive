@@ -25,7 +25,7 @@ export function createPrivateRenderer(apiKey:string,fetcher:typeof fetch=fetch):
     try{
       const response=await fetcher('https://api.openai.com/v1/audio/speech',{
         method:'POST',headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(45000),
-        body:JSON.stringify({model:'gpt-4o-mini-tts',voice:'onyx',input:text,response_format:'mp3',instructions:'Speak with a smooth, low, warm male-sounding voice, natural conversational pacing, meaningful pauses and restrained emphasis. Do not exaggerate the depth or sound theatrical. Speak all supplied words without adding, deleting or paraphrasing any.'})
+        body:JSON.stringify({model:'gpt-4o-mini-tts',voice:'onyx',input:text,response_format:'mp3',instructions:'Speak with a smooth, low, warm male-sounding voice and a soft, natural English accent (gentle contemporary southern English pronunciation). Use relaxed conversational pacing, meaningful pauses and restrained emphasis. Keep the accent subtle, not affected or theatrical; do not exaggerate the depth. Speak all supplied words without adding, deleting or paraphrasing any.'})
       });
       if(!response.ok)return failure('synthesis_http',response.status);
       const bytes=new Uint8Array(await response.arrayBuffer());
