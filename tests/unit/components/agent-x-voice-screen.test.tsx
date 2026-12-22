@@ -63,3 +63,50 @@ describe('private single paragraph voice screen',()=>{
   expect(screen.getByRole('button',{name:'Return to session'})).toBeInTheDocument();
  });
 });
+
+describe('explicit private microphone adapter',()=>{
+  function microphone(){
+    const audio=new Blob(['recorded speech'],{type:'audio/webm'});
+    const mic={
+      start:vi.fn(async()=>({kind:'audio' as const,audio})),
+      finish:vi.fn(()=>true),cancel:vi.fn(),dispose:vi.fn(),
+      state:vi.fn(()=> 'idle' as const)
+    };
+    return {audio,mic};
+  }
+  it('never captures until the participant opts in, then submits recognized speech through the existing guide connection',async()=>{
+    const f=fixture(),{mic,audio}=microphone();
+    const transcribe=vi.fn(async (_audio:Blob,_signal:AbortSignal)=>'My spoken question');
+    render(<AgentXVoiceScreen makeSocket={f.makeSocket} makePlayback={f.makePlayback} makeMicrophone={()=>mic} transcribe={transcribe}/>);
+    expect(mic.start).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Begin private conversation'}));
+    await screen.findByText('Your turn');
+    expect(mic.start).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Speak reply'}));
+    await waitFor(()=>expect(f.socket.submit).toHaveBeenCalledWith('My spoken question'));
+    expect(transcribe).toHaveBeenCalledWith(audio,expect.any(AbortSignal));
+    expect(f.socket.submit).toHaveBeenCalledOnce();
+  });
+  it('aborts recognition on cancellation and suppresses late speech even when the adapter ignores abort',async()=>{
+    const f=fixture(),{mic}=microphone();
+    let resolve!:(text:string)=>void;
+    const transcribe=vi.fn((_audio:Blob,_signal:AbortSignal)=>new Promise<string>(r=>resolve=r));
+    render(<AgentXVoiceScreen makeSocket={f.makeSocket} makePlayback={f.makePlayback} makeMicrophone={()=>mic} transcribe={transcribe}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Begin private conversation'}));await screen.findByText('Your turn');
+    fireEvent.click(screen.getByRole('button',{name:'Speak reply'}));await screen.findByText('Recognizing your reply…');
+    const signal=transcribe.mock.calls[0]![1];
+    fireEvent.click(screen.getByRole('button',{name:'Cancel recording'}));
+    expect(signal.aborted).toBe(true);expect(mic.cancel).toHaveBeenCalledOnce();
+    await act(async()=>resolve('Do not send this'));
+    expect(f.socket.submit).not.toHaveBeenCalled();
+    expect(screen.getByRole('button',{name:'Speak reply'})).toBeInTheDocument();
+    act(()=>f.disconnect());expect(mic.dispose).toHaveBeenCalledOnce();
+  });
+  it('leaves microphone access unavailable without a configured transcription adapter',async()=>{
+    const f=fixture(),{mic}=microphone(),makeMicrophone=vi.fn(()=>mic);
+    render(<AgentXVoiceScreen makeSocket={f.makeSocket} makePlayback={f.makePlayback} makeMicrophone={makeMicrophone}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Begin private conversation'}));await screen.findByText('Your turn');
+    expect(makeMicrophone).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button',{name:'Speak reply'})).not.toBeInTheDocument();
+  });
+});
