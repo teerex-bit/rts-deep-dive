@@ -209,6 +209,19 @@ describe('connection-scoped voice bridge against the actual engine',()=>{
     expect(close).toHaveBeenCalledOnce();
     expect(f.provider.respond).not.toHaveBeenCalled();
   });
+  it('does not dispatch a paid model call if the socket closes during budget reservation',async()=>{
+    const {f,c,send}=await connection();
+    await send('o','open',{consent:true});
+    let finish!:(reservation:{settle:typeof f.settle})=>void;
+    f.budget.reserve.mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
+    const pending=send('b','begin');
+    await vi.waitFor(()=>expect(f.budget.reserve).toHaveBeenCalledTimes(1));
+    c.dispose();
+    finish({settle:f.settle});
+    expect(await pending).toMatchObject({kind:'authentication_required'});
+    expect(f.provider.respond).not.toHaveBeenCalled();
+    expect(f.settle).toHaveBeenCalledWith({kind:'unavailable',usage:null});
+  });
   it('disconnect invalidates an in-flight model result without returning generated text',async()=>{
     const {f,c,send}=await connection();
     await send('o','open',{consent:true});

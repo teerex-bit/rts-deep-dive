@@ -50,6 +50,14 @@ export async function createAgentXTextSession(deps: Dependencies) {
     const request = event.kind==='opening'?appendAuthoredOpening(requestBase):requestBase;
     const reservation = await deps.budget.reserve({ actorId, model: request.model, inputBytes: Buffer.byteLength(JSON.stringify(request)), maxOutputTokens: request.max_output_tokens });
     if (!reservation) return { kind: 'budget_blocked' };
+    // Reservation can block on a concurrent worker. Revalidate the actor and
+    // checkpoint before any paid request, especially after socket disposal.
+    try { await verifyActive(); }
+    catch (error) {
+      try { await reservation.settle({ kind: 'unavailable', usage: null }); }
+      catch { close(); return { kind: 'accounting_error' }; }
+      throw error;
+    }
     let result: GuideResult;
     try { result = await provider.respond(request); } catch { result = { kind: 'provider_error' }; }
     // Failed/unknown transport must not be treated as free.
