@@ -77,6 +77,18 @@ describe('unmounted private route dispatcher',()=>{
  });
 });
 describe('browser adapter',()=>{
+ it('preserves an unspecified practice gate and accepts only a valid timestamp or explicit null',async()=>{
+  const fetcher=vi.fn(async (_url:RequestInfo|URL,_init?:RequestInit)=>Response.json({kind:'practice_pending',unlockAt:null}));
+  const browser=createPrivatePilotHttpTransport(fetcher);
+  expect(await browser.open(true)).toEqual({kind:'practice_pending',unlockAt:null});
+  const unlockAt='2026-12-22T18:00:00.000Z';
+  fetcher.mockResolvedValueOnce(Response.json({kind:'practice_pending',unlockAt}));
+  expect(await browser.open(true)).toEqual({kind:'practice_pending',unlockAt});
+  for(const bad of [undefined,42,{},'not a date']){
+   fetcher.mockResolvedValueOnce(Response.json({kind:'practice_pending',unlockAt:bad}));
+   await expect(browser.open(true)).rejects.toThrow('Unrecognized guide response');
+  }
+ });
  it('uses relative no-cache private POST, minimal request, sanitized response',async()=>{
   const fetcher=vi.fn(async (_url:RequestInfo|URL,_init?:RequestInit)=>Response.json({kind:'success',text:'Reply',usage:'private'}));
   const browser:ParticipantTransport=createPrivatePilotHttpTransport(fetcher);
