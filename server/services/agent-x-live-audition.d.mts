@@ -1,0 +1,10 @@
+export const LIVE_MODEL:'gpt-live-1.2';
+export const LIVE_VOICE:'vesper';
+export const LIVE_DURATION_MS:number;
+export const LIVE_RESERVATION_MICROUSD:number;
+export const LIVE_SAMPLE:string;
+export function liveStartMessage():Record<string,unknown>;
+export function containsSample(text:string):boolean;
+type Reservation={settle(result:{kind:string;usage:unknown}):Promise<void>};
+import type { PrivateSocket } from './agent-x-voice/private-voice-host.mjs';
+export function attachLiveAudition(client:PrivateSocket,options:{apiKey:string;authorize:()=>Promise<boolean>;reserve:()=>Promise<Reservation|null>;connectProvider:(apiKey:string)=>unknown}):()=>void;
