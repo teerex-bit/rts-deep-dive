@@ -16,8 +16,8 @@ describe('private voice fidelity',()=>{
   expect(r.kind).toBe('success');
   const voice=JSON.parse(String(fetcher.mock.calls[0][1]?.body));
   expect(voice.input).toBe("Welcome to RTS. I'm Sigh.");
-  expect(voice.voice).toBe('onyx');
-  expect(voice.instructions).toContain('varied pitch');
+  expect(voice.voice).toBe('cedar');
+  expect(voice.instructions).toContain('natural expressive inflection');
   expect(sameSpokenWords('SAI','say')).toBe(false);
   const form=fetcher.mock.calls[1][1]?.body as FormData;
   expect(form.get('model')).toBe('gpt-transcribe');expect(form.get('response_format')).toBe('json');
