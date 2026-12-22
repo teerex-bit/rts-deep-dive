@@ -1,3 +1,4 @@
+import {requestPrivateTranscription} from '../ai/agent-x-transcription-provider';
 import type { PrivateTranscriptionBudget } from './agent-x-private-budget';
 
 // Candidate only; never mount until the private roster, isolated database,
@@ -46,10 +47,7 @@ export function createPrivateTranscriber(d:Dependencies){
         form.append('file',blob,'reply.'+extensions[audio.mime]);
         const combined=AbortSignal.any([signal,AbortSignal.timeout(30000)]);
         outcome={kind:'unknown',usage:null};
-        const response=await request('https://api.openai.com/v1/audio/transcriptions',{
-          method:'POST',headers:{Authorization:'Bearer '+d.apiKey},
-          body:form,signal:combined,redirect:'error',cache:'no-store'
-        });
+        const response=await requestPrivateTranscription(request,d.apiKey,form,combined);
         if(response.ok){
           const body=await response.json() as {text?:unknown;usage?:unknown};
           outcome={kind:'success',usage:body.usage??null};
