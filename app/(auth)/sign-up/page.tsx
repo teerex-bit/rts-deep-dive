@@ -11,7 +11,7 @@ export default function SignUpPage() {
     const form = new FormData(event.currentTarget);
     try {
       const next = await createBrowserClient().auth.signUp({
-        email: String(form.get('email') ?? ''), password: String(form.get('password') ?? ''),
+        email: String(form.get('email') ?? ''), password: String(form.get('password') ?? ''), next: new URLSearchParams(window.location.search).get('next') ?? undefined,
       });
       if (next === '/sign-in?check-email=1') setNotice('Check your email to confirm your account.');
       else window.location.assign(next);

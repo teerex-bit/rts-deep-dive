@@ -59,7 +59,7 @@ export async function GET(request: NextRequest) {
   const session = await createServerClient(request.cookies).auth.exchangeCodeForSession(code);
   if (!session) return redirect(request, '/sign-in');
 
-  const response = complete(request, '/dashboard', serializeSession(session));
+  const response = complete(request, destination(request), serializeSession(session));
   response.cookies.set({ name: PKCE_VERIFIER_COOKIE, value: '', path: '/auth/callback', maxAge: 0 });
   return response;
 }
@@ -87,7 +87,7 @@ export async function POST(request: NextRequest) {
     const pkce = await createPkcePair();
     const session = await auth.signUp({
       ...input,
-      emailRedirectTo: new URL('/auth/callback', request.url).toString(),
+      emailRedirectTo: new URL('/auth/callback?next='+encodeURIComponent(destination(request)), request.url).toString(),
       codeChallenge: pkce.challenge,
     });
     const response = session

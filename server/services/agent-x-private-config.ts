@@ -12,7 +12,7 @@ export function privatePilotConfig(){
   try{
     const url=new URL(process.env.RTS_AGENT_X_PILOT_DATABASE_URL??'');
     const authUrl=new URL(process.env.NEXT_PUBLIC_SUPABASE_URL??'');
-    if(url.protocol!=='postgresql:'||url.hostname!=='db.'+privateRef+'.supabase.co'||url.username!=='rts_agent_x_pilot'||!url.password||authUrl.hostname!==privateRef+'.supabase.co')return null;
+    if(url.protocol!=='postgresql:'||url.hostname!=='aws-0-ca-central-1.pooler.supabase.com'||url.port!=='5432'||url.username!=='rts_agent_x_pilot.'+privateRef||!url.password||authUrl.hostname!==privateRef+'.supabase.co')return null;
     const origin=new URL(process.env.RTS_AGENT_X_PRIVATE_ORIGIN??'');
     if(origin.protocol!=='https:'||origin.origin!==process.env.RTS_AGENT_X_PRIVATE_ORIGIN)return null;
     const email=process.env.RTS_AGENT_X_PRIVATE_EMAIL?.trim().toLowerCase();
