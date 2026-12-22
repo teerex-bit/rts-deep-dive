@@ -17,24 +17,35 @@ export function pcmWav(parts){
 export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=1500,setTimer=setTimeout,clearTimer=clearTimeout}){
   if(typeof text!=='string'||!text.trim()||text.length>300) return Promise.reject(Error('Invalid text.'));
   return new Promise((resolve,reject)=>{
-    let socket,deadline,tail,drain,finished=false,closing=false,started=false,transcript='',total=0;
+    let socket,deadline,tail,drain,silenceTimer,finished=false,closing=false,started=false,transcript='',total=0;
+    // A Live session needs an ongoing input stream even with no caller speaking.
+    // Send 100 ms of raw mono PCM16 silence at the negotiated 24 kHz.
+    const silentFrame=Buffer.alloc(4800).toString('base64');
     const parts=[];
     function finish(error){
-      if(finished)return;finished=true;clearTimer(deadline);clearTimer(tail);clearTimer(drain);
+      if(finished)return;finished=true;clearTimer(deadline);clearTimer(tail);clearTimer(drain);clearTimer(silenceTimer);
       try{socket?.terminate();}catch{}
       if(error){reject(error);return;}
       try{if(!match(text,transcript))throw Error('Transcript mismatch');resolve(pcmWav(parts));}catch(e){reject(e);}
     }
+    function feedSilence(){
+      if(finished||closing||!started)return;
+      try{
+        if((socket.bufferedAmount??0)>192000)throw Error('Live input overflow');
+        socket.send(JSON.stringify({type:'session.input_audio.append',audio:silentFrame}));
+        if(!finished&&!closing)silenceTimer=setTimer(feedSilence,100);
+      }catch(e){finish(e);}
+    }
     function close(){
       if(finished||closing)return;
-      closing=true;
+      closing=true;clearTimer(silenceTimer);
       try{socket.send(JSON.stringify({type:'session.close'}));drain=setTimer(()=>finish(Error('Live close not acknowledged')),3000);}catch(e){finish(e);}
     }
     function event(raw,binary){
       if(finished||binary)return finish(Error('Unexpected Live event'));
       let e;try{e=JSON.parse(Buffer.from(raw).toString('utf8'));}catch(err){finish(err);return;}
       if(e.type==='error')return finish(Error('Live provider rejected session'));
-      if(e.type==='session.started'){started=true;return;}
+      if(e.type==='session.started'){if(!started&&!closing){started=true;feedSilence();}return;}
       if(e.type==='session.closed')return closing?finish():finish(Error('Live closed early'));
       if(!started||closing)return;
       if(e.type==='session.delegation.created')return finish(Error('Unexpected delegation'));
@@ -56,3 +67,4 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
     }catch(e){finish(e);}
   });
 }
+

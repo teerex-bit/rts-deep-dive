@@ -13,3 +13,34 @@ test('captures exact transcript and closes before returning valid mono PCM WAV',
 test('fails closed when voice adds words',async()=>{const s=new MockSocket();const out=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:0,timeoutMs:10});s.emit('open');s.message({type:'session.started'});s.message({type:'session.output_transcript.delta',delta:'Hello there'});await assert.rejects(out,/timeout/);assert.ok(s.terminated);});
 test('rejects provider error, no audio returned',async()=>{const s=new MockSocket();const out=captureStoneSpeech('Hello',{connect:()=>s,match});s.emit('open');s.message({type:'error'});await assert.rejects(out,/rejected/);assert.ok(s.terminated);});
 test('invalid PCM rejected',()=>assert.throws(()=>pcmWav([Buffer.from([0])])));
+
+
+test('Live starts speaking only after continuous silent PCM follows session.started',async()=>{
+  class SilentDrivenSocket extends MockSocket{
+    frames=0;
+    send(raw){
+      super.send(raw);
+      const e=JSON.parse(raw);
+      if(e.type==='session.input_audio.append'){
+        const bytes=Buffer.from(e.audio,'base64');
+        assert.equal(bytes.length,4800);
+        assert.ok(bytes.every(b=>b===0));
+        if(++this.frames===2)queueMicrotask(()=>{
+          this.message({type:'session.output_audio.delta',delta:Buffer.from([0,1,2,3]).toString('base64')});
+          this.message({type:'session.output_transcript.delta',delta:'Hello'});
+        });
+      }
+    }
+  }
+  const s=new SilentDrivenSocket();
+  const out=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:0,timeoutMs:500});
+  s.emit('open');assert.deepEqual(s.sent.map(e=>e.type),['session.start']);
+  s.message({type:'session.started'});
+  const wav=await out;
+  assert.equal(wav.toString('ascii',0,4),'RIFF');
+  assert.deepEqual([...wav.subarray(44)],[0,1,2,3]);
+  assert.equal(s.frames,2);
+  assert.equal(s.sent.at(-1).type,'session.close');
+  assert.ok(s.terminated);
+});
+
