@@ -95,6 +95,12 @@ export async function createAgentXTextSession(deps: Dependencies) {
         return result;
       } finally { busy = false; }
     },
+    // Server-only identity for the connection-scoped voice bridge. Never return
+    // this binding to a browser. Revalidate the actor and checkpoint every time.
+    async voiceBinding() {
+      await verifyActive();
+      return {actorId,revision:checkpoint.revision};
+    },
     async prepareVoice(event:GuideEvent) {
       if(busy||pendingVoice)return {kind:'busy' as const};
       busy=true;

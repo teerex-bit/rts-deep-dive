@@ -150,3 +150,58 @@ describe('real guide Responses transport with synthetic HTTP', () => {
     expect(transport).toHaveBeenCalledWith('https://api.openai.com/v1/responses',expect.objectContaining({body:JSON.stringify(request)}));
   });
 });
+
+describe('connection-scoped voice bridge against the actual engine',()=>{
+  async function connection(){
+    const {createAgentXVoiceConnection}=await import('../../server/services/agent-x-voice-connection');
+    const f=fixture();
+    let roster:string|null=actor;
+    const render=vi.fn(async (text:string)=>({kind:'success' as const,verified:true,transcript:text,bytes:new Uint8Array([1,2,3])}));
+    const c=createAgentXVoiceConnection({enabled:true,deployment:'preview',authorizeActor:async()=>roster,
+      start:()=>createAgentXTextSession(f.deps),renderer:{render},budget:{reserve:async()=>({settle:async()=>{}})}});
+    const send=(id:string,action:string,extra:Record<string,unknown>={})=>c.receive(JSON.stringify({id,action,...extra}));
+    return {f,c,send,render,revoke:()=>{roster=null;}};
+  }
+  it('opens, delivers acknowledged clips only, interrupts and resumes the exact engine suffix',async()=>{
+    const {f,send,render}=await connection();
+    const text='First authored thought. '.repeat(20)+'Second authored thought. '.repeat(20);
+    f.provider.respond.mockResolvedValueOnce({kind:'success',text,usage:{inputTokens:10,outputTokens:4}});
+    expect(await send('o','open',{consent:true})).toEqual({id:'o',kind:'ready',mode:'begin',sessionKey:'introduction'});
+    const turn=await send('b','begin');
+    expect(turn.kind).toBe('ready');const turnId=turn.turnId;
+    const clip=await send('r','render',{turnId,index:0});
+    expect(clip.kind).toBe('audio');expect(clip.base64).toBe('AQID');
+    expect(await send('a','acknowledge',{turnId,index:0})).toMatchObject({kind:'acknowledged'});
+    const unheard=await send('r2','render',{turnId,index:1});
+    expect(unheard.kind).toBe('audio');
+    expect(await send('i','submit',{transcript:'Hold on'})).toMatchObject({kind:'interrupted'});
+    const resumed=await send('c','submit',{transcript:'Continue'});
+    expect(resumed.kind).toBe('ready');
+    const again=await send('r3','render',{turnId:resumed.turnId,index:0});
+    expect(again.text).toBe(unheard.text);
+    expect(f.provider.respond).toHaveBeenCalledTimes(1);
+    expect(render).toHaveBeenCalledTimes(3);
+  });
+  it('does not trust browser identity, refuses duplicate mutations, and discards state on roster loss',async()=>{
+    const {f,send,revoke}=await connection();
+    expect(await send('invalid','open',{consent:true,actorId:other})).toMatchObject({kind:'invalid_message'});
+    expect(await send('o','open',{consent:true})).toMatchObject({kind:'ready'});
+    expect(await send('o','open',{consent:true})).toMatchObject({kind:'duplicate'});
+    revoke();
+    expect(await send('b','begin')).toMatchObject({kind:'authentication_required'});
+    expect(f.provider.respond).not.toHaveBeenCalled();
+    expect(await send('again','open',{consent:true})).toMatchObject({kind:'restart_required'});
+  });
+  it('disconnect invalidates an in-flight model result without returning generated text',async()=>{
+    const {f,c,send}=await connection();
+    await send('o','open',{consent:true});
+    let finish!:(r:GuideResult)=>void;
+    f.provider.respond.mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
+    const pending=send('b','begin');
+    await vi.waitFor(()=>expect(f.provider.respond).toHaveBeenCalledTimes(1));
+    c.dispose();
+    finish({kind:'success',text:'Unheard response',usage:{inputTokens:10,outputTokens:4}});
+    expect(await pending).toMatchObject({kind:'authentication_required'});
+    expect(f.settle).toHaveBeenCalledTimes(1);
+  });
+});
