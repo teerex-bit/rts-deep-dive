@@ -6,7 +6,7 @@ export const dynamic='force-dynamic';
 export const maxDuration=60;
 const fail=(status:number)=>new Response(null,{status,headers:{'cache-control':'no-store'}});
 export async function POST(request:Request){
-  const config=privatePilotConfig();
+  const config=await privatePilotConfig();
   if(!config)return fail(404);
   if(new URL(request.url).origin!==config.trustedOrigin||request.headers.get('origin')!==config.trustedOrigin||request.headers.get('sec-fetch-site')==='cross-site')return fail(403);
   const actor=await verifiedPrivateActor(config);
