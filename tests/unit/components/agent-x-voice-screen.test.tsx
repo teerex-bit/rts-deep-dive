@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react';
+import type { createPrivateHandsFree } from '../../../components/agent-x/private-handsfree.mjs';
 import { cleanup,fireEvent,render,screen,waitFor,act } from '@testing-library/react';
 import { afterEach,describe,expect,it,vi } from 'vitest';
 import { AgentXVoiceScreen } from '../../../components/agent-x/AgentXVoiceScreen';
@@ -115,7 +115,7 @@ describe('explicit private microphone adapter',()=>{
 
 describe('private Stone hands-free input',()=>{
   function listening(){
-    let handlers!:Parameters<NonNullable<ComponentProps<typeof AgentXVoiceScreen>['makeHandsFree']>>[0];
+    let handlers!:Parameters<typeof createPrivateHandsFree>[0];
     const mic={start:vi.fn(async()=>true),enable:vi.fn(),dispose:vi.fn()};
     const makeHandsFree=vi.fn((options:typeof handlers)=>{handlers=options;return mic;});
     return {mic,makeHandsFree,speechStart:()=>handlers.onStart(),speechEnd:(audio:Blob)=>handlers.onAudio(audio)};
