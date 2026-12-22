@@ -69,3 +69,33 @@ describe('private Agent X durable reservation ceiling',()=>{
     await expect(withAuthenticatedActor(pool,binding.actorId,client=>client.query('update rts_agent_x.pilot_budget set enabled=true'))).rejects.toMatchObject({code:'42501'});
   });
 });
+
+describe('speech recognition shares the private ceiling',()=>{
+  const speech={model:'fixture-transcriber',inputBytes:1000,durationMs:1000};
+  const enable=()=>pool.query(`update rts_agent_x.pilot_budget set
+    transcription_model='fixture-transcriber', transcription_max_bytes=2000,
+    transcription_max_duration_ms=2000,transcription_call_microusd=40`);
+  it('requires reviewed speech limits and rejects invalid duration, bytes and model',async()=>{
+    expect(await create().transcriptionBudget.reserve(speech)).toBeNull();
+    await enable();
+    for(const input of [{...speech,model:'other'},{...speech,inputBytes:2001},{...speech,durationMs:2001},{...speech,durationMs:0},{...speech,durationMs:NaN}]){
+      expect(await create().transcriptionBudget.reserve(input)).toBeNull();
+    }
+    expect(await createPrivatePilotBudgets(pool,{...cfg,deployment:'production'}).transcriptionBudget.reserve(speech)).toBeNull();
+    expect(await create().transcriptionBudget.reserve(speech)).not.toBeNull();
+  });
+  it('serializes speech, guide and render reservations without restoring uncertain charges',async()=>{
+    await enable();
+    const claims=await Promise.all([create().transcriptionBudget.reserve(speech),
+      create().guideBudget.reserve(guide),create().voiceBudget.reserve(binding,voice)]);
+    expect(claims.every(Boolean)).toBe(true);
+    await claims[0]!.settle({kind:'timeout',usage:null});
+    expect(await create().transcriptionBudget.reserve(speech)).toBeNull();
+    const ledger=(await pool.query('select lane,reserved_microusd::int as cost from rts_agent_x.pilot_budget_reservations order by lane')).rows;
+    expect(ledger).toEqual([{lane:'guide',cost:30},{lane:'transcription',cost:40},{lane:'voice',cost:20}]);
+    expect((await pool.query('select reserved_microusd::int as total from rts_agent_x.pilot_budget')).rows[0].total).toBe(90);
+  });
+  it('rejects a partially provisioned policy',async()=>{
+    await expect(pool.query("update rts_agent_x.pilot_budget set transcription_model='fixture-transcriber'")).rejects.toMatchObject({code:'23514'});
+  });
+});
