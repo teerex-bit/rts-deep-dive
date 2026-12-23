@@ -32,8 +32,9 @@ export type PrivatePilotConfig=NonNullable<Awaited<ReturnType<typeof privatePilo
 export async function verifiedPrivateActor(config:PrivatePilotConfig){
   try{
     const actor=await requireActor();
-    if(actor.email?.toLowerCase()!==config.email)return null;
-    const confirmed=await config.database.query('select id from rts_agent_x.pilot_confirmed_accounts where id=$1 and lower(email)=$2',[actor.id,config.email]);
+    const email=actor.email?.trim().toLowerCase();
+    if(!email)return null;
+    const confirmed=await config.database.query('select id from rts_agent_x.pilot_confirmed_accounts where id=$1 and lower(email)=$2',[actor.id,email]);
     return confirmed.rowCount===1?actor.id:null;
   }catch{return null;}
 }
