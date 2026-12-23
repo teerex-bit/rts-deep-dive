@@ -79,7 +79,7 @@ export async function POST(request:Request){
    authTimer=setInterval(()=>void stillAllowed().then(allowed=>{if(!allowed)cancel.abort()}).catch(()=>cancel.abort()),15000);
    void streamStoneTurn(turn.content,{connect:()=>connectLiveProvider(config.apiKey),onAudio:pcm=>send({type:'pcm',delta:pcm.toString('base64')}),signal:cancel.signal}).then(async r=>{
     await settle(r.usage?'success':'unknown');settled=true;send({type:'end',bytes:r.bytes});controller.close();
-   }).catch(async()=>{if(!settled)try{await settle('unknown')}catch{};try{send({type:'error',kind:'voice_unavailable'});controller.close()}catch{}}).finally(()=>clearInterval(authTimer));
+   }).catch(async(error:unknown)=>{const detail=error instanceof Error?error.message:'';const known=['provider_error','provider_closed_early','audio_bound','turn_timeout','close_timeout','input_overflow','invalid_event','unexpected_delegation','socket_error','socket_closed','cancelled','turn_size'];console.warn('Awaken continuous Stone turn stopped:',known.includes(detail)?detail:'other');if(!settled)try{await settle('unknown')}catch{};try{send({type:'error',kind:'voice_unavailable'});controller.close()}catch{}}).finally(()=>clearInterval(authTimer));
   },cancel(){cancel.abort();clearInterval(authTimer)}});
   return new Response(stream,{headers:{'Content-Type':'application/x-ndjson','Cache-Control':'no-store','X-Accel-Buffering':'no'}});
  }
