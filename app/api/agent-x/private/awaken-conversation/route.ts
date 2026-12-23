@@ -3,6 +3,7 @@ import { privatePilotConfig, verifiedPrivateActor } from '../../../../../server/
 import { loadAgentXPilotSources } from '../../../../../server/ai/agent-x-vault-sources';
 import { resolveApprovedAgentXSession } from '../../../../../server/ai/agent-x-approved-source';
 import { buildAgentXGuideRequest, openAiAgentXGuideProvider, readGuideGovernance, type GuideRequest } from '../../../../../server/ai/agent-x-guide';
+import { renderDiagnosticParticipant } from '../../../../../server/ai/agent-x-diagnostic-participant-renderer';
 import { appendAuthoredOpening } from '../../../../../server/ai/agent-x-guide-opening';
 import { connectLiveProvider } from '../../../../../server/services/agent-x-live-provider.mjs';
 import { blocks, eligible, PARTICIPANT, streamStoneTurn, TEST_UNTIL } from '../../../../../server/services/awaken-conversation.mjs';
@@ -58,8 +59,7 @@ export async function POST(request:Request){
   if(turn.role==='user'){
    const reserve=await config.voiceBudget.reserve({actorId:actor,revision:0,handle:'awaken-conversation'},{turnId:randomUUID(),index:0,inputCharacters:turn.content.length});if(!reserve)return reply({kind:'budget_blocked'},429);
    if(!await stillAllowed()){await reserve.settle({kind:'not_dispatched',usage:null});return reply({kind:'authentication_required'},401)}
-   let audio:Uint8Array|null=null;
-   try{const r=await fetch('https://api.openai.com/v1/audio/speech',{method:'POST',headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},signal:AbortSignal.timeout(60000),body:JSON.stringify({model:'gpt-4o-mini-tts',voice:'cedar',input:turn.content,response_format:'mp3',instructions:'Speak as Daniel, a midwestern American man having a real one-to-one conversation. Engaged, curious, ordinary everyday pace; no narration or embellishment. Speak only the supplied words.'})});if(r.ok)audio=new Uint8Array(await r.arrayBuffer())}catch{}
+   const audio=await renderDiagnosticParticipant(config.apiKey,turn.content);
    await reserve.settle({kind:audio?.length?'success':'provider_error',usage:audio?.length?{inputCharacters:turn.content.length,outputBytes:audio.length}:null});
    if(!audio?.length||!await stillAllowed())return reply({kind:'voice_unavailable'},502);
    return new Response(audio as BodyInit,{headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store'}});
