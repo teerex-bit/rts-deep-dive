@@ -12,7 +12,7 @@ class FakeAudio {
   load(){}
   emit(k){this.listeners.get(k)?.();}
 }
-function fixture(){
+function fixture(onRecordedClip){
   const audio=[],acks=[],frames=[],revoked=[];let interrupts=0;
   const clips=['First paragraph. ','Still first.\n\n','Second paragraph.'];
   const transport={
@@ -20,7 +20,7 @@ function fixture(){
     async acknowledge(x){acks.push(x);return {kind:x.index===2?'delivered':'acknowledged'};},
     async interrupt(){interrupts++;return {kind:'interrupted'};}
   };
-  const player=createBrowserVoicePlayback({transport,onFrame:f=>frames.push(f),createAudio:()=>{const a=new FakeAudio();audio.push(a);return a;},createURL:()=>`blob:${audio.length}`,revokeURL:u=>revoked.push(u)});
+  const player=createBrowserVoicePlayback({transport,onRecordedClip,onFrame:f=>frames.push(f),createAudio:()=>{const a=new FakeAudio();audio.push(a);return a;},createURL:()=>`blob:${audio.length}`,revokeURL:u=>revoked.push(u)});
   return {player,audio,acks,frames,revoked,transport,interrupts:()=>interrupts};
 }
 async function until(predicate){for(let i=0;i<100&&!predicate();i++)await Promise.resolve();assert.ok(predicate,'Expected asynchronous state not reached');}
@@ -82,4 +82,14 @@ test('interrupt stops current sound and drains pending lookahead without playing
  await f.player.interrupt();assert.equal(f.audio[0].paused,true);
  release();assert.equal((await p).kind,'interrupted');
  assert.equal(f.audio.length,1);assert.equal(f.acks.length,0);
+});
+
+
+test('diagnostic recording captures only played clips and distinguishes partial playback',async()=>{
+ const evidence=[],f=fixture(x=>evidence.push(x)),p=f.player.playTurn('recording');
+ await until(()=>f.audio.length===1);f.audio[0].currentTime=2;f.audio[0].emit('ended');
+ await until(()=>f.audio.length===2);f.audio[1].currentTime=0.25;await f.player.interrupt();
+ assert.equal((await p).kind,'interrupted');assert.equal(evidence.length,2);
+ assert.equal(evidence[0].outcome,'ended');assert.equal(evidence[0].playedSeconds,2);assert.deepEqual([...evidence[0].clip.bytes],[1,2]);
+ assert.equal(evidence[1].outcome,'stopped');assert.equal(evidence[1].playedSeconds,0.25);assert.equal(f.acks.length,1);
 });

@@ -8,6 +8,7 @@ export interface VoicePlaybackTransport {
 export function createBrowserVoicePlayback(options:{
   transport:VoicePlaybackTransport;
   onFrame?:(frame:{text:string;speaking:boolean})=>void;
+  onRecordedClip?:(event:{clip:Clip;outcome:'ended'|'stopped'|'failed';playedSeconds:number})=>void;
   createAudio?:()=>HTMLAudioElement;
   createURL?:(bytes:Uint8Array)=>string;
   revokeURL?:(url:string)=>void;

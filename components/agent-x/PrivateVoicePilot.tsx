@@ -20,5 +20,5 @@ async function transcribe(audio:Blob,signal:AbortSignal){
   if(typeof body.text!=='string')throw new Error('Speech input unavailable');
   return body.text;
 }
-export function PrivateVoicePilot({stone=false}:{stone?:boolean}={}){return <AgentXVoiceScreen makeSocket={stone?options=>createPrivateVoiceSocket({...options,candidate:'stone'}):undefined} makeMicrophone={()=>createPrivateMicrophone({maxDurationMs:15000})} transcribe={transcribe} handsFree={stone}/>;}
+export function PrivateVoicePilot({stone=false,diagnosticUntil=0}:{stone?:boolean;diagnosticUntil?:number}={}){return <AgentXVoiceScreen diagnosticUntil={stone?diagnosticUntil:0} makeSocket={stone?options=>createPrivateVoiceSocket({...options,candidate:'stone'}):undefined} makeMicrophone={()=>createPrivateMicrophone({maxDurationMs:15000})} transcribe={transcribe} handsFree={stone}/>;}
 

@@ -8,6 +8,8 @@ export default async function SaiStonePage(){
   const config=await privatePilotConfig();
   if(!config||!await privatePilotReady(config))return <main><h1>SAI–RTS Formation Guide</h1><p>The private voice candidate is not available.</p></main>;
   if(!await verifiedPrivateActor(config))return <main><h1>SAI–RTS Formation Guide</h1><p>Sign in with your confirmed private account.</p><Link href="/sign-in?next=/sai/stone">Sign in</Link></main>;
-  return <main><p>Private voice comparison: GPT-Live 1.1 · Stone · Eternal Optimist. Uses the regular guide and verified passage playback; hands-free microphone interruption is an experimental private candidate, with turn-based fallback.</p><PrivateVoicePilot stone/></main>;
+  const until=Number(process.env.RTS_AGENT_X_STONE_DIAGNOSTIC_UNTIL??0);
+  const diagnostic=Number.isFinite(until)&&until>Date.now()&&until-Date.now()<=3_600_000;
+  return <main><p>Private voice comparison: GPT-Live 1.1 · Stone · Eternal Optimist. Uses the regular guide and {diagnostic?'diagnostic, independently unverified passage playback':'verified passage playback'}; hands-free microphone interruption is an experimental private candidate, with turn-based fallback.</p><PrivateVoicePilot stone diagnosticUntil={diagnostic?until:0}/></main>;
 }
 
