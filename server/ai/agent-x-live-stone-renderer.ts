@@ -1,4 +1,5 @@
 import { captureStoneSpeech } from '../services/agent-x-live-stone.mjs';
+import { diagnosticDeadline, diagnosticSpeechStarted } from '../services/stone-awaken-recording.mjs';
 import { connectLiveProvider } from '../services/agent-x-live-provider.mjs';
 import { sameSpokenWords } from './agent-x-private-renderer';
 import { requestPrivateTranscription } from './agent-x-transcription-provider';
@@ -40,16 +41,21 @@ const failure=(stage:string,status?:number)=>{
   return {kind:'provider_error' as const};
 };
 export function createLiveStoneRenderer(apiKey:string,fetcher:typeof fetch=fetch):VoiceDependencies['renderer']{
-  const diagnosticUntil=Number(process.env.RTS_AGENT_X_STONE_DIAGNOSTIC_UNTIL??0);
+  const diagnosticUntil=diagnosticDeadline();
   return {diagnosticUntil,async render(text){
     if(process.env.VERCEL_ENV!=='preview'||process.env.RTS_AGENT_X_GPT_LIVE_ENABLED!=='1'||!apiKey||!text.trim()||text.length>300)return {kind:'provider_error'};
     let stage='live_capture';
     try{
-      const wav=await captureStoneSpeech(text,{connect:()=>connectLiveProvider(apiKey),match:sameSpokenWords});
+      // In this founder-authorized recording only, the presence of speech captions
+      // is a capture-start signal, not a wording comparison. Wait longer for an
+      // unverified quiet tail; keep all capture/close/byte and safety bounds.
+      const diagnostic=diagnosticUntil>0&&diagnosticDeadline()===diagnosticUntil;
+      const wav=await captureStoneSpeech(text,{connect:()=>connectLiveProvider(apiKey),match:diagnostic?diagnosticSpeechStarted:sameSpokenWords,...(diagnostic?{tailMs:3000,timeoutMs:50000}:{})});
       stage='verification_prepare';
       const bytes=new Uint8Array(wav);
-      if(Number.isFinite(diagnosticUntil)&&diagnosticUntil>Date.now()&&diagnosticUntil-Date.now()<=3_600_000){
-        console.warn('SAI Stone diagnostic: independent audio checker bypassed');
+      if(diagnostic){
+        if(diagnosticDeadline()!==diagnosticUntil)return failure('diagnostic_expired');
+        console.warn('SAI Stone diagnostic: both word comparisons bypassed');
         return {kind:'success',verified:false,diagnostic:true,transcript:text,bytes,usage:{inputCharacters:text.length,outputBytes:bytes.length}};
       }
       const form=new FormData();

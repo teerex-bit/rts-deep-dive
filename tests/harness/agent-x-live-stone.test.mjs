@@ -182,3 +182,12 @@ test('a provider-aborted finalization cannot release a clip',async()=>{
   s.message({type:'session.output_transcript.delta',delta:'Hello'});
   await assert.rejects(out,/Live closed early/);
 });
+
+
+test('recording diagnostic accepts captured audio with unequal captions but still requires a speech-start signal',async()=>{
+ const {diagnosticSpeechStarted}=await import('../../server/services/stone-awaken-recording.mjs');
+ assert.equal(diagnosticSpeechStarted('Hello',''),false);assert.equal(diagnosticSpeechStarted('Hello','Different words'),true);
+ const s=new MockSocket();const out=captureStoneSpeech('Hello',{connect:()=>s,match:diagnosticSpeechStarted,tailMs:0,timeoutMs:100});
+ s.emit('open');s.message({type:'session.started'});s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1,2,3]).toString('base64')});s.message({type:'session.output_transcript.delta',delta:'Different words'});
+ assert.deepEqual([...(await out).subarray(44)],[0,1,2,3]);assert.ok(s.terminated);
+});

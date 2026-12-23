@@ -13,3 +13,6 @@ export function diagnosticDeadline(env=process.env,now=Date.now()){
   const until=Number(env.RTS_AGENT_X_STONE_DIAGNOSTIC_UNTIL??0);
   return env.VERCEL_ENV==='preview'&&env.RTS_AGENT_X_GPT_LIVE_ENABLED==='1'&&Number.isFinite(until)&&until>now&&until-now<=3600000?until:0;
 }
+
+// Presence of provider captions is only a capture-start signal in the unverified recording.
+export function diagnosticSpeechStarted(_expected,heard){return typeof heard==='string'&&heard.trim().length>0;}
