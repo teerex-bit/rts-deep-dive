@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createAgentXTextSession } from '../../server/services/agent-x-text-session';
+import { createAgentXVoiceConnection } from '../../server/services/agent-x-voice-connection';
 import { openAgentXSession } from '../../server/services/agent-x-session-service';
 import { agentXCheckpointRepository } from '../../server/data/agent-x-checkpoint-repository';
 import { sourceDigest, resolveApprovedAgentXSession } from '../../server/ai/agent-x-approved-source';
@@ -37,7 +39,26 @@ describe('Agent X authenticated session service with database checkpoints', () =
     expect(returnA).toMatchObject({ kind: 'ready', mode: 'welcome-back-and-restart', checkpoint: { state: 'active', revision: 3 } });
     const beginB = await openAgentXSession({ repository, sources, actorClient: auth(b) });
     expect(beginB).toMatchObject({ kind: 'ready', mode: 'begin', checkpoint: { revision: 1 } });
-    expect(await repository.save(a, { ...key, expectedRevision: 3, state: 'completed' })).toMatchObject({ state: 'completed' });
+    const governance=JSON.stringify(Object.fromEntries(['standard','knowledge','alignment'].map(k=>{
+      const paragraphs=['fixture '+k];
+      return [k,{documentId:'fixture-'+k,revision:'fixture-1',sha256:sourceDigest(paragraphs),paragraphs}];
+    })));
+    const connection=createAgentXVoiceConnection({enabled:true,deployment:'preview',authorizeActor:async()=>a,
+      start:()=>createAgentXTextSession({repository,sources,governance,actorClient:auth(a),model:'fixture',maxOutputTokens:100,
+        provider:{respond:async()=>({kind:'success',text:'synthetic teaching',usage:null})},
+        budget:{reserve:async()=>({settle:async()=>{}})}}),
+      renderer:{render:async text=>({kind:'success',verified:true,transcript:text,bytes:new Uint8Array([1,2,3])})},
+      budget:{reserve:async()=>({settle:async()=>{}})}});
+    const send=(id:string,action:string,extra:Record<string,unknown>={})=>connection.receive(JSON.stringify({id,action,...extra}));
+    expect(await send('open','open',{consent:true})).toMatchObject({kind:'ready',mode:'welcome-back-and-restart'});
+    expect(await send('early','complete')).toMatchObject({kind:'not_ready'});
+    const turn=await send('begin','begin');
+    expect(turn.kind).toBe('ready');
+    expect(await send('render','render',{turnId:turn.turnId,index:0})).toMatchObject({kind:'audio'});
+    expect(await send('ack','acknowledge',{turnId:turn.turnId,index:0})).toMatchObject({kind:'delivered',completionReady:true});
+    expect(await repository.get(a,key)).toMatchObject({state:'active',revision:3});
+    expect(await send('complete','complete')).toMatchObject({kind:'session_completed'});
+    expect(await repository.get(a,key)).toMatchObject({state:'completed',revision:4,completedAt:expect.any(Date)});
     expect(await openAgentXSession({ repository, sources, actorClient: auth(a) })).toMatchObject({
       kind: 'ready', mode: 'begin', source: { sessionKey: 'awaken' },
     });

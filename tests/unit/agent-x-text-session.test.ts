@@ -182,6 +182,22 @@ describe('connection-scoped voice bridge against the actual engine',()=>{
     expect(f.provider.respond).toHaveBeenCalledTimes(1);
     expect(render).toHaveBeenCalledTimes(3);
   });
+  it('writes completion only after acknowledged authored ending and an explicit participant action',async()=>{
+    const {f,send}=await connection();
+    f.provider.respond.mockResolvedValueOnce({kind:'success',text:'authored lesson',usage:null});
+    await send('o','open',{consent:true});
+    expect(await send('early','complete')).toMatchObject({kind:'not_ready'});
+    const turn=await send('b','begin');
+    expect(await send('during','complete')).toMatchObject({kind:'busy'});
+    await send('r','render',{turnId:turn.turnId,index:0});
+    expect(await send('unheard','complete')).toMatchObject({kind:'busy'});
+    expect(await send('a','acknowledge',{turnId:turn.turnId,index:0})).toMatchObject({kind:'delivered',completionReady:true});
+    expect(f.deps.repository.save).toHaveBeenCalledTimes(1);
+    expect(await send('complete','complete')).toMatchObject({kind:'session_completed'});
+    expect(f.deps.repository.save).toHaveBeenLastCalledWith(actor,expect.objectContaining({sessionKey:'introduction',expectedRevision:1,state:'completed'}));
+    expect(await send('repeat','complete')).toMatchObject({kind:'restart_required'});
+    expect(f.deps.repository.save).toHaveBeenCalledTimes(2);
+  });
   it('does not trust browser identity, refuses duplicate mutations, and discards state on roster loss',async()=>{
     const {f,send,revoke}=await connection();
     expect(await send('invalid','open',{consent:true,actorId:other})).toMatchObject({kind:'invalid_message'});

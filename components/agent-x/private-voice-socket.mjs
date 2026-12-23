@@ -47,6 +47,9 @@ export function createPrivateVoiceSocket({
         const bytes=decode(r.base64);
         if(!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>2000000)throw new Error();
         reply={...reply,turnId:r.turnId,index:r.index,text:r.text,bytes,...(typeof r.hasNext==='boolean'?{hasNext:r.hasNext}:{})};
+      }else if(r.kind==='delivered'&&entry.action==='acknowledge'&&r.completionReady===true){
+        reply={...reply,completionReady:true};
+      }else if(r.kind==='session_completed'&&entry.action!=='complete'){throw new Error();
       }else if(r.kind==='practice_pending'){
         if(entry.action!=='open'||(r.unlockAt!==null&&(typeof r.unlockAt!=='string'||!Number.isFinite(Date.parse(r.unlockAt)))))throw new Error();
         reply={...reply,unlockAt:r.unlockAt};
@@ -94,6 +97,7 @@ export function createPrivateVoiceSocket({
     acknowledge:({turnId,index})=>request('acknowledge',{turnId,index}),
     interrupt:()=>request('interrupt'),
     close:()=>request('close'),
+    complete:()=>request('complete'),
     dispose:invalidate
   };
 }

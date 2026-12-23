@@ -1,5 +1,5 @@
 export type Clip = {kind:'audio';turnId:string;index:number;text:string;hasNext?:boolean;bytes:Uint8Array};
-export type VoiceReply = {kind:string};
+export type VoiceReply = {kind:string;completionReady?:boolean};
 export interface VoicePlaybackTransport {
   render(input:{turnId:string;index:number}):Promise<Clip|VoiceReply>;
   acknowledge(input:{turnId:string;index:number}):Promise<VoiceReply>;

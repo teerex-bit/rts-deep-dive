@@ -11,7 +11,7 @@ type SocketFactory = (options:{onDisconnect:()=>void})=>PrivateVoiceSocket;
 type PlaybackFactory = typeof createBrowserVoicePlayback;
 type Phase = 'consent'|'opening'|'working'|'listening'|'stopping'|'paused'|'restart'|'reauth'|'practice'|'complete';
 type Transcribe = (audio:Blob,signal:AbortSignal)=>Promise<string>;
-type Runtime = {socket:PrivateVoiceSocket;playback:Playback;busy:boolean;stopping:boolean;interrupted:boolean;mic?:PrivateMicrophone;transcribe?:Transcribe;capture?:AbortController;handsFree?:PrivateHandsFree;acceptSpeech?:boolean;pendingText?:string};
+type Runtime = {socket:PrivateVoiceSocket;playback:Playback;busy:boolean;stopping:boolean;interrupted:boolean;mic?:PrivateMicrophone;transcribe?:Transcribe;capture?:AbortController;handsFree?:PrivateHandsFree;acceptSpeech?:boolean;pendingText?:string;completing?:boolean};
 const restartKinds = new Set(['restart_required','accounting_error','authentication_required','disabled','closed']);
 const stopCommand = (text:string) => ['hold on','pause'].includes(text.trim().toLowerCase().replace(/[.!?]+$/,'').trim());
 
@@ -48,6 +48,7 @@ export function AgentXVoiceScreen({
   const [frame,setFrame]=useState({text:'',speaking:false});
   const [message,setMessage]=useState('');
   const [notice,setNotice]=useState('');
+  const [completionReady,setCompletionReady]=useState(false);
   const [audioState,setAudioState]=useState<'idle'|'capturing'|'transcribing'>('idle');
   const [handsFreeReady,setHandsFreeReady]=useState(false);
   function releaseMic(r:Runtime){r.acceptSpeech=false;r.pendingText=undefined;r.capture?.abort();r.capture=undefined;r.handsFree?.dispose();r.mic?.dispose();}
@@ -59,7 +60,7 @@ export function AgentXVoiceScreen({
     // frame or reply may update a new screen/session.
     void r.playback.interrupt().catch(()=>{});
     r.socket.dispose();
-    setFrame({text:'',speaking:false});
+    setCompletionReady(false);setFrame({text:'',speaking:false});
     setMessage('');
   }
   useEffect(()=>()=>{const r=runtime.current;runtime.current=null;if(r){releaseMic(r);void r.playback.interrupt().catch(()=>{});r.socket.dispose();}},[]);
@@ -78,7 +79,7 @@ export function AgentXVoiceScreen({
   function fail(r:Runtime,kind:string){
     if(runtime.current!==r)return;
     drop(r);
-    setNotice(kind==='authentication_required'?'Sign in again to return to your session.':'The live conversation ended. Return to the unfinished session at its authored beginning.');
+    setNotice(kind==='authentication_required'?'Sign in again to return to your session.':r.completing?'The connection ended before completion was confirmed. Return to check your saved progress.':'The live conversation ended. Return to the unfinished session at its authored beginning.');
     setPhase(kind==='authentication_required'?'reauth':'restart');
   }
   function settle(r:Runtime){
@@ -90,7 +91,7 @@ export function AgentXVoiceScreen({
   }
   async function turn(r:Runtime,request:()=>Promise<VoiceReply & {turnId?:string}>){
     if(runtime.current!==r||r.busy||r.stopping||r.capture)return;
-    r.busy=true;r.interrupted=false;setPhase('working');setNotice('');
+    r.busy=true;r.interrupted=false;setCompletionReady(false);setPhase('working');setNotice('');
     try{
       let reply=await request();
       if(runtime.current!==r)return;
@@ -100,6 +101,7 @@ export function AgentXVoiceScreen({
       if(r.interrupted||reply.kind==='interrupted'||reply.kind==='interrupt_pending'){
         r.interrupted=true;return;
       }
+      if(reply.kind==='delivered')setCompletionReady(reply.completionReady===true);
       if(reply.kind!=='delivered'){
         // A nonterminal error might leave a prepared passage pending. Do not
         // silently skip it or issue another model turn against uncertain state.
@@ -184,7 +186,7 @@ export function AgentXVoiceScreen({
   }
   async function hold(){
     const r=runtime.current;
-    if(!r||r.stopping||!r.busy)return;
+    if(!r||r.stopping||r.completing||!r.busy)return;
     r.interrupted=true;r.stopping=true;setPhase('stopping');
     try{
       const reply=await r.playback.interrupt();
@@ -196,7 +198,7 @@ export function AgentXVoiceScreen({
   }
   function submit(){
     const r=runtime.current,text=message.trim();
-    if(!r||!text||r.stopping||r.capture||r.pendingText)return;
+    if(!r||!text||r.stopping||r.completing||r.capture||r.pendingText)return;
     if(stopCommand(text)&&r.busy){setMessage('');void hold();return;}
     if(r.busy)return;
     setMessage('');
@@ -249,6 +251,21 @@ export function AgentXVoiceScreen({
   }
   function cancelRecording(){const r=runtime.current;if(!r?.capture)return;r.capture.abort();r.capture=undefined;r.mic?.cancel();r.handsFree?.enable();setAudioState('idle');settle(r);}
   function resume(){const r=runtime.current;if(r&&!r.busy&&!r.stopping&&!r.capture)void turn(r,()=>r.socket.resume());}
+  async function complete(){
+    const r=runtime.current;
+    if(!r||!completionReady||r.busy||r.stopping||r.capture||r.pendingText)return;
+    const acceptSpeech=r.acceptSpeech;r.acceptSpeech=false;r.busy=true;r.completing=true;setPhase('working');setNotice('Saving session completion…');
+    try{
+      const reply=await r.socket.complete();
+      if(runtime.current!==r)return;
+      if(reply.kind==='session_completed'){
+        drop(r);setNotice('Session completed and saved. Return when you are ready.');setPhase('restart');return;
+      }
+      if(restartKinds.has(reply.kind)||reply.kind==='conflict'){fail(r,reply.kind);return;}
+      setNotice('Completion was not saved. Continue your session or try again.');
+    }catch{fail(r,'restart_required');}
+    finally{r.busy=false;r.completing=false;if(runtime.current===r){if(r.handsFree)r.acceptSpeech=acceptSpeech;r.handsFree?.enable();settle(r);}}
+  }
   function end(){
     const r=runtime.current;if(!r)return;
     drop(r);setNotice('The unfinished session will restart at its authored beginning when you return.');setPhase('restart');
@@ -289,12 +306,13 @@ export function AgentXVoiceScreen({
       </>:<p className={styles.fallback}>Microphone input is not connected in this preview. You can type a reply below.</p>}
       <form className={styles.controls} onSubmit={e=>{e.preventDefault();submit();}}>
         <label htmlFor="agent-x-voice-reply">Your reply (text fallback)</label>
-        <textarea id="agent-x-voice-reply" rows={2} maxLength={12000} value={message} onChange={e=>setMessage(e.target.value)} disabled={phase==='stopping'||audioState!=='idle'}/>
+        <textarea id="agent-x-voice-reply" rows={2} maxLength={12000} value={message} onChange={e=>setMessage(e.target.value)} disabled={phase==='stopping'||audioState!=='idle'||runtime.current?.completing}/>
         <div className={styles.actions}>
           <button type="submit" disabled={!message.trim()||phase==='stopping'||audioState!=='idle'||(working&&!stopCommand(message))}>Send</button>
-          <button type="button" disabled={phase!=='working'} onClick={()=>void hold()}>Hold on / Pause</button>
+          <button type="button" disabled={phase!=='working'||runtime.current?.completing} onClick={()=>void hold()}>Hold on / Pause</button>
           {phase==='paused'&&<button type="button" disabled={audioState!=='idle'} onClick={resume}>Resume remaining passage</button>}
-          <button type="button" onClick={end}>End conversation</button>
+          {completionReady&&phase==='listening'&&<button type="button" disabled={audioState!=='idle'} onClick={()=>void complete()}>Complete session</button>}
+          <button type="button" disabled={runtime.current?.completing} onClick={end}>End conversation</button>
         </div>
       </form>
     </>}

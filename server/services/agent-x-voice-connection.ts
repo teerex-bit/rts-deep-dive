@@ -13,7 +13,7 @@ type Dependencies = Pick<VoiceDependencies,'budget'|'renderer'|'maxClipBytes'> &
   start:()=>Promise<Awaited<ReturnType<typeof startAgentXPilot>>>;
 };
 type Request = {id:string;action:'open';consent:true}
- | {id:string;action:'begin'|'resume'|'interrupt'|'close'}
+ | {id:string;action:'begin'|'resume'|'interrupt'|'close'|'complete'}
  | {id:string;action:'submit';transcript:string}
  | {id:string;action:'render'|'acknowledge';turnId:string;index:number};
 const idPattern=/^[A-Za-z0-9_-]{1,120}$/;
@@ -26,7 +26,7 @@ function parse(raw:string):Request|null {
   if(typeof r.id!=='string'||!idPattern.test(r.id))return null;
   const id=r.id,action=r.action;
   if(action==='open'&&r.consent===true&&keys(r,['id','action','consent']))return {id,action,consent:true};
-  if((action==='begin'||action==='resume'||action==='interrupt'||action==='close')&&keys(r,['id','action']))return {id,action};
+  if((action==='begin'||action==='resume'||action==='interrupt'||action==='close'||action==='complete')&&keys(r,['id','action']))return {id,action};
   if(action==='submit'&&typeof r.transcript==='string'&&r.transcript.trim()&&r.transcript.length<=12000&&keys(r,['id','action','transcript']))return {id,action,transcript:r.transcript};
   if((action==='render'||action==='acknowledge')&&typeof r.turnId==='string'&&idPattern.test(r.turnId)&&typeof r.index==='number'&&Number.isSafeInteger(r.index)&&r.index>=0&&r.index<10000&&keys(r,['id','action','turnId','index']))return {id,action,turnId:r.turnId,index:r.index};
   return null;
@@ -39,6 +39,8 @@ const failures=new Set(['disabled','consent_required','authentication_required',
 export function createAgentXVoiceConnection(deps:Dependencies){
   let engine:Engine|null=null,voice:VoiceSession|null=null,owner:string|null=null;
   let closed=false,opening=false;
+  // Diagnostic audio is intentionally unverified; never use it for completion.
+  const diagnostic=Number.isFinite(deps.renderer.diagnosticUntil)&&Number(deps.renderer.diagnosticUntil)>Date.now();
   const seen=new Set<string>();
   function dispose(){closed=true;voice=null;engine?.close();engine=null;owner=null;seen.clear();}
   async function allowed(){
@@ -96,6 +98,12 @@ export function createAgentXVoiceConnection(deps:Dependencies){
       }
       if(!voice||!engine)return fail(opening?'busy':'restart_required');
       if(!await allowed()){dispose();return fail('authentication_required');}
+      if(r.action==='complete'){
+        if(diagnostic)return fail('not_ready');
+        const result=await engine.complete();
+        if(result.kind==='session_completed'){dispose();return fail(result.kind);}
+        return fail(result.kind);
+      }
       const session=voice;
       const result=await (r.action==='begin'?session.begin(r.id):
         r.action==='resume'?session.resume(r.id):
@@ -107,6 +115,7 @@ export function createAgentXVoiceConnection(deps:Dependencies){
       if(result.kind==='closed'){dispose();return fail('closed');}
       if(result.kind==='authentication_required'||result.kind==='accounting_error'||result.kind==='restart_required'){dispose();return fail(result.kind);}
       if(result.kind==='ready')return reply(r.id,{kind:'ready',turnId:result.turnId});
+      if(result.kind==='delivered'&&!diagnostic&&engine?.completionReady())return reply(r.id,{kind:'delivered',completionReady:true});
       if(result.kind==='audio')return reply(r.id,{kind:'audio',turnId:result.turnId,index:result.index,text:result.text,hasNext:result.hasNext,base64:Buffer.from(result.bytes).toString('base64')});
       return fail(result.kind);
     }catch{dispose();return fail('restart_required');}

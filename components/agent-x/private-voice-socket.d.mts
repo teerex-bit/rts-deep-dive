@@ -8,6 +8,7 @@ export interface PrivateVoiceSocket extends VoicePlaybackTransport {
  submit(transcript:string):Promise<TurnReply>;
  resume():Promise<TurnReply>;
  close():Promise<VoiceReply>;
+ complete():Promise<VoiceReply>;
  dispose():void;
 }
 export function createPrivateVoiceSocket(options?:{

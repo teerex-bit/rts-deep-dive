@@ -17,15 +17,26 @@ function fixture(){
   acknowledge:vi.fn(async()=>({kind:'acknowledged'})),
   interrupt:vi.fn(async()=>({kind:'interrupted'})),
   close:vi.fn(async()=>({kind:'closed'})),
+  complete:vi.fn(async()=>({kind:'session_completed'})),
   dispose:vi.fn(),
  } satisfies PrivateVoiceSocket;
- const playback={playTurn:vi.fn(async (_id:string)=>({kind:'delivered'})),interrupt:vi.fn(async()=>({kind:'interrupted'}))};
+ const playback={playTurn:vi.fn(async (_id:string):Promise<{kind:string;completionReady?:boolean}>=>({kind:'delivered'})),interrupt:vi.fn(async()=>({kind:'interrupted'}))};
  const makeSocket=vi.fn((options:{onDisconnect:()=>void})=>{disconnect=options.onDisconnect;return socket;});
  const makePlayback:typeof createBrowserVoicePlayback=options=>{frame=options.onFrame??(()=>{});return playback;};
  return {socket,playback,makeSocket,makePlayback,frame:(f:{text:string;speaking:boolean})=>frame(f),disconnect:()=>disconnect()};
 }
 function open(f:ReturnType<typeof fixture>){render(<AgentXVoiceScreen makeSocket={f.makeSocket} makePlayback={f.makePlayback}/>);fireEvent.click(screen.getByRole('button',{name:'Begin private conversation'}));}
 describe('private single paragraph voice screen',()=>{
+ it('offers explicit completion only after delivered ending and confirms only the saved response',async()=>{
+  const f=fixture();f.playback.playTurn.mockResolvedValueOnce({kind:'delivered',completionReady:true});
+  open(f);
+  const button=await screen.findByRole('button',{name:'Complete session'});
+  expect(f.socket.complete).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await screen.findByText('Session completed and saved. Return when you are ready.');
+  expect(f.socket.complete).toHaveBeenCalledOnce();
+  expect(f.socket.dispose).toHaveBeenCalled();
+ });
  it('opens only after consent, begins guide-first, and replaces the current paragraph without retaining a text log',async()=>{
   const f=fixture();render(<AgentXVoiceScreen makeSocket={f.makeSocket} makePlayback={f.makePlayback}/>);
   expect(f.makeSocket).not.toHaveBeenCalled();expect(screen.getByText(/human-authored and fixed/)).toBeInTheDocument();

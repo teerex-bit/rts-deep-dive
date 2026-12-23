@@ -32,6 +32,20 @@ export async function createAgentXTextSession(deps: Dependencies) {
   let openingBegun = false, textOpening: Extract<GuideResult,{kind:'success'}>|null = null;
   let pendingVoice: PendingVoice|null = null, undeliveredVoiceText = '';
 
+  // Derive the spoken ending from this exact approved snapshot, not a model
+  // completion flag or browser-provided curriculum. Become's trailing status
+  // labels follow its closing guide-only note and are not the spoken boundary.
+  const normalized=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[’']/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const paragraphs=source.paragraphs.map(p=>p.trim()).filter(Boolean);
+  const closingNote=source.sessionKey==='become-second'?paragraphs.reduce((last,p,i)=>/^\[Guide only:/i.test(p)?i:last,-1):-1;
+  const spoken=(source.sessionKey==='become-second'?(closingNote<0?[]:paragraphs.slice(0,closingNote)):paragraphs).filter(p=>!p.startsWith('['));
+  const ending=normalized(spoken.at(-1)??'');
+  function completionReady(){
+    if(!active||busy||!openingBegun||pendingVoice||undeliveredVoiceText.trim()||!ending)return false;
+    const delivered=normalized(history.filter(t=>t.role==='assistant').map(t=>t.content).join(' '));
+    return (' '+delivered+' ').includes(' '+ending+' ');
+  }
+
   async function verifyActive() {
     const actor = await requireActor(deps.actorClient);
     if (actor.id !== actorId) throw new Error('Agent X session belongs to another participant.');
@@ -150,6 +164,21 @@ export async function createAgentXTextSession(deps: Dependencies) {
         if(!prefixes.has(delivery.deliveredText))throw new Error('Unverified delivery boundary.');
         record(turn.event,delivery.deliveredText,delivery.undeliveredText);
         pendingVoice=null;
+      }finally{busy=false;}
+    },
+    completionReady,
+    // Deliberate participant action only. The revision-checked repository is
+    // the sole durable authority. Closing or acknowledging a clip never saves completion.
+    async complete() {
+      if(busy||pendingVoice)return {kind:'busy' as const};
+      if(!completionReady())return {kind:'not_ready' as const};
+      busy=true;
+      try{
+        await verifyActive();
+        const saved=await repository.save(actorId,{...key,expectedRevision:checkpoint.revision,state:'completed'});
+        if(!saved)return {kind:'conflict' as const};
+        close();
+        return {kind:'session_completed' as const};
       }finally{busy=false;}
     },
     async pause() {
