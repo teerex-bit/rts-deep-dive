@@ -162,3 +162,12 @@ test('failed lookahead never invalidates still-playing verified predecessor',asy
  assert.deepEqual(await s.interrupt(),{kind:'interrupted'});
  assert.equal(f.commits[0].delivery.deliveredText,'First. ');
 });
+
+
+test('explicit private diagnostic only plays unverified captured audio inside its bounded window',async()=>{
+  for(const [until,marked,expected] of [[Date.now()+60_000,true,'audio'],[Date.now()-1,true,'voice_unavailable'],[Date.now()+7_200_000,true,'voice_unavailable'],[Date.now()+60_000,false,'voice_unavailable'],[undefined,true,'voice_unavailable']]){
+    const f=fixture({renderer:{diagnosticUntil:until,async render(text){return {kind:'success',verified:false,diagnostic:marked,transcript:text,bytes:Uint8Array.from([1,2])};}}});
+    const s=await ready(f);await s.begin('diagnostic');
+    assert.equal((await s.render({turnId:'t1',index:0})).kind,expected);
+  }
+});

@@ -22,7 +22,8 @@ export interface VoiceDependencies {
       Promise<{settle(result:{kind:string;usage:RenderUsage|null}):Promise<void>}|null>;
   };
   renderer:{
-    render(text:string):Promise<{kind:'success';verified:boolean;transcript:string;bytes:Uint8Array;usage?:RenderUsage|null}|{kind:'provider_error';usage?:RenderUsage|null}>;
+    diagnosticUntil?:number;
+    render(text:string):Promise<{kind:'success';verified:boolean;diagnostic?:boolean;transcript:string;bytes:Uint8Array;usage?:RenderUsage|null}|{kind:'provider_error';usage?:RenderUsage|null}>;
   };
   maxClipBytes?:number;
 }

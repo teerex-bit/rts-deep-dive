@@ -122,9 +122,12 @@ export async function openPrivateVoiceSession(input, deps) {
           await flush();
           return result('interrupted');
         }
-        // Strict draft gate. Transcript equality + an independent vetting signal is not ultimate proof
-        // of listener experience. Real renderer must supply this based on validated actual audio.
-        if (rendered.kind !== 'success' || rendered.verified !== true || rendered.transcript !== next.text ||
+        // Default: independent actual-audio verification is mandatory. A private,
+        // server-configured diagnostic window permits only explicitly marked captured audio.
+        const diagnostic = deps.deployment === 'preview' && rendered.diagnostic === true &&
+          Number.isFinite(deps.renderer.diagnosticUntil) && deps.renderer.diagnosticUntil > Date.now() &&
+          deps.renderer.diagnosticUntil - Date.now() <= 3_600_000;
+        if (rendered.kind !== 'success' || (!diagnostic && rendered.verified !== true) || rendered.transcript !== next.text ||
             !(rendered.bytes instanceof Uint8Array) || !rendered.bytes.length ||
             rendered.bytes.length > (deps.maxClipBytes ?? 2_000_000)) {
           // A failed prefetched clip must not cancel the preceding clip that
