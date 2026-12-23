@@ -8,9 +8,14 @@ import {
   SESSION_COOKIE_MAX_AGE,
 } from '../../../server/auth/server-client';
 import { isSameOriginRequest } from '../../../server/http/same-origin';
+import { privateStoneDestination } from '../../../server/auth/private-pilot-destination';
 
 function destination(request: NextRequest, fallback = '/dashboard') {
+  const privateDestination = privateStoneDestination();
   const candidate = request.nextUrl.searchParams.get('next');
+  // In this isolated preview, do not send an authenticated user to a legacy
+  // dashboard whose tables are intentionally absent. Keep explicit SAI routes.
+  if (privateDestination) return candidate === '/sai' || candidate === '/sai/live' || candidate === '/sai/stone' ? candidate : privateDestination;
   if (!candidate || !candidate.startsWith('/') || candidate.includes('\\')) return fallback;
   const target = new URL(candidate, request.nextUrl.origin);
   if (target.origin !== request.nextUrl.origin || target.protocol !== request.nextUrl.protocol) return fallback;

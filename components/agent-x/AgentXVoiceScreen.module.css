@@ -4,7 +4,6 @@
 .indicator[data-speaking="true"] { animation:voice-breathe 1.8s ease-in-out infinite; }
 @keyframes voice-breathe { 0%,100% { transform:scale(1); opacity:.55; } 50% { transform:scale(1.15); opacity:1; } }
 @media(prefers-reduced-motion:reduce) { .indicator[data-speaking="true"] { animation:none; opacity:1; } }
-.elapsed { font-variant-numeric:tabular-nums; margin:0; }
 .status { font-size:.9rem; margin:0; }
 .paragraph { max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.7; font-size:clamp(1rem,2.5vw,1.2rem); margin:0; width:100%; }
 .fallback { font-size:.9rem; margin:0; }

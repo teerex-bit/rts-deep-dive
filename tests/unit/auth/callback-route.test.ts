@@ -97,6 +97,26 @@ describe('auth callback route', () => {
     expect(response.headers.get('set-cookie')).not.toContain('Max-Age=3600');
   });
 
+  it.each(['', '&next=%2Fdashboard', '&next=%2Fdeep-dive', '&next=%2F%2Fevil.example'])('lands a verified private preview sign-in on Stone: %s', async suffix => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(session), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(session.user), { status: 200 }));
+    configureAuth(fetch);
+    vi.stubEnv('VERCEL_ENV', 'preview');
+    vi.stubEnv('RTS_AGENT_X_PRIVATE_PILOT_ENABLED', '1');
+    vi.stubEnv('RTS_AGENT_X_GPT_LIVE_ENABLED', '1');
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://lceftebcoodtjvswxmfs.supabase.co');
+    const response = await POST(new NextRequest('https://rts.test/auth/callback?action=sign-in'+suffix, {
+      method: 'POST',
+      headers: {...sameOrigin, Accept: 'application/json', 'Content-Type': 'application/json'},
+      body: JSON.stringify({email: 'person@example.test', password: 'password'}),
+    }));
+    expect(response.status).toBe(204);
+    expect(response.headers.get('x-rts-next')).toBe('/sai/stone');
+    expect(response.headers.get('set-cookie')).toContain('HttpOnly');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['sign-in', 'sign-up', 'sign-out'])('rejects cross-origin %s posts before calling Auth', async action => {
     const fetch = vi.fn();
     configureAuth(fetch);

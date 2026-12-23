@@ -1,8 +1,12 @@
+import { redirect } from 'next/navigation';
+import { privateStoneDestination } from '../../../server/auth/private-pilot-destination';
 import Link from 'next/link';
 import { AppShell } from '../../../components/design-system/AppShell';
 import { getA1, getA2, getA3, getA4 } from '../../../server/services/deep-dive-service';
 import { awakenModuleNavigation } from '../../../components/deep-dive/awaken-module-navigation';
 export default async function DeepDiveHome() {
+  const privateDestination = privateStoneDestination();
+  if (privateDestination) redirect(privateDestination);
   const [progress, a2Progress, a3Progress, a4Progress] = await Promise.all([getA1(), getA2(), getA3(), getA4()]);
   const a1 = awakenModuleNavigation('pay-attention', 'Pay Attention · A1', progress);
   const a2 = awakenModuleNavigation('catch-yourself-being-you', 'Catch Yourself Being You · A2', a2Progress);

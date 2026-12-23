@@ -1,3 +1,5 @@
+import { redirect } from 'next/navigation';
+import { privateStoneDestination } from '../../../server/auth/private-pilot-destination';
 import Link from 'next/link';
 import { AppShell } from '../../../components/design-system/AppShell';
 import { currentJourneyResume } from '../../../server/services/current-journey';
@@ -5,6 +7,8 @@ import { getUnfinishedPractice } from '../../../server/services/practice-service
 import { PracticePanel } from '../../../components/design-system/PracticePanel';
 
 export default async function DashboardPage() {
+  const privateDestination = privateStoneDestination();
+  if (privateDestination) redirect(privateDestination);
   const [resume, practice] = await Promise.all([currentJourneyResume(), getUnfinishedPractice()]);
   const stage = resume.stage;
   return <AppShell stage={stage}>
