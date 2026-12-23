@@ -1,4 +1,6 @@
 import {randomUUID} from 'node:crypto';
+import {cookies} from 'next/headers';
+import {AUTH_SESSION_COOKIE,SESSION_COOKIE_MAX_AGE,createServerClient,serializeSession} from '../../../../../server/auth/server-client';
 import type {PoolClient} from 'pg';
 import {privatePilotConfig,verifiedPrivateActor,type PrivatePilotConfig} from '../../../../../server/services/agent-x-private-config';
 import {eligible} from '../../../../../server/services/awaken-conversation.mjs';
@@ -37,7 +39,26 @@ export async function GET(req:Request){
  return new Response(body,{headers:{'Content-Type':m.mime,'Content-Length':String(m.total_bytes),'Cache-Control':'private, no-store','Content-Disposition':`attachment; filename="SAI-${m.kind==='test'?'storage-test':'Stone-Awaken'}-${m.state}-${id}.webm"`,'X-Content-Type-Options':'nosniff'}});
  }catch{console.warn('Private recording retrieval failed');return reply({kind:'storage_unavailable'},503)}
 }
+// Only this same-origin endpoint rotates the session for the recording client.
+async function renew(req:Request){
+ const config=await privatePilotConfig();
+ if(!config||new URL(req.url).origin!==config.trustedOrigin||req.headers.get('origin')!==config.trustedOrigin||req.headers.get('sec-fetch-site')==='cross-site')return reply({kind:'authentication_required'},401);
+ try{
+  const jar=await cookies(),client=createServerClient(jar);
+  const session=await client.auth.refreshSession();
+  if(!session)return reply({kind:'authentication_required'},401);
+  const value=serializeSession(session);
+  const verified=await createServerClient({get:name=>name===AUTH_SESSION_COOKIE?{value}:undefined}).auth.getUser();
+  const actor=verified.data.user;
+  if(verified.error||!actor||actor.email?.toLowerCase()!==config.email)return reply({kind:'authentication_required'},401);
+  const confirmed=await config.database.query('select id from rts_agent_x.pilot_confirmed_accounts where id=$1 and lower(email)=$2',[actor.id,config.email]);
+  if(confirmed.rowCount!==1)return reply({kind:'authentication_required'},401);
+  jar.set(AUTH_SESSION_COOKIE,value,{httpOnly:true,secure:true,sameSite:'lax',path:'/',maxAge:SESSION_COOKIE_MAX_AGE});
+  return reply({kind:'renewed'});
+ }catch{return reply({kind:'authentication_required'},401)}
+}
 export async function POST(req:Request){
+ if(new URL(req.url).searchParams.get('action')==='renew')return renew(req);
  const a=await authorized(req,true);if(!a)return reply({kind:'authentication_required'},401);
  const {config,actor}=a,params=new URL(req.url).searchParams,action=params.get('action'),id=params.get('id');
  try{

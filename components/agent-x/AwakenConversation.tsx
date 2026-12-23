@@ -5,13 +5,28 @@ type Signed={history:Turn[];token:string};
 const endpoint='/api/agent-x/private/awaken-conversation';
 const storage='/api/agent-x/private/awaken-recordings';
 type Recording={id:string;kind:'test'|'awaken';state:'recording'|'partial'|'complete';created_at:string;total_bytes:number;next_seq:number};
+// Coordinate renewal within the page, and across tabs where Web Locks is available.
+let renewal:Promise<void>|null=null,lastRenewal=-Infinity;
+async function ensureSession(force=false){
+ if(renewal)return renewal;
+ if(!force&&performance.now()-lastRenewal<60000)return;
+ const perform=async()=>{
+  const r=await fetch(storage+'?action=renew',{method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if(!r.ok)throw Error('Storage: authentication_required');
+  lastRenewal=performance.now();
+ };
+ renewal=Promise.resolve(navigator.locks?navigator.locks.request('rts-awaken-session-renewal',perform):perform()).finally(()=>{renewal=null});
+ return renewal;
+}
 async function storagePost(params:Record<string,string>,audio?:Blob){
  const url=storage+'?'+new URLSearchParams(params);
  for(let attempt=0;attempt<3;attempt++){
   try{
+   await ensureSession();
    const response=await fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',body:audio,signal:AbortSignal.timeout(15000)});
    const result=await response.json();
    if(response.ok)return result;
+   if(response.status===401&&attempt===0){await ensureSession(true);continue;}
    if(response.status<500)throw new Error('Storage: '+result.kind);
   }catch(e){if(e instanceof Error&&e.message.startsWith('Storage: '))throw e;if(attempt===2)throw e;}
    await new Promise(r=>setTimeout(r,500*(attempt+1)));
@@ -21,6 +36,7 @@ async function storagePost(params:Record<string,string>,audio?:Blob){
 async function createCapture(rec:MediaRecorder,onFailure:()=>void,kind:'awaken'|'test'){
  // Begin must not be retried blindly: a lost response could otherwise create duplicate records.
  const p=new URLSearchParams({action:'begin',kind,mime:rec.mimeType});
+ await ensureSession(true);
  const r=await fetch(storage+'?'+p,{method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)});
  const begin=await r.json();if(!r.ok||!begin.id)throw Error('Could not open durable recording: '+begin.kind);
  const id:string=begin.id;
@@ -45,7 +61,7 @@ export function AwakenConversation({canStart}: {canStart:boolean}){
  const abort=useRef<AbortController|null>(null),running=useRef(false);
  const [saved,setSaved]=useState<Recording[]>([]),[storageOK,setStorageOK]=useState(false),[storageError,setStorageError]=useState('');
  async function refresh(){
-  try{const r=await fetch(storage,{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw Error('Saved recordings unavailable');const d=await r.json();setSaved(d.recordings);setStorageOK(true);setStorageError('')}
+  try{await ensureSession();const r=await fetch(storage,{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw Error('Saved recordings unavailable');const d=await r.json();setSaved(d.recordings);setStorageOK(true);setStorageError('')}
   catch{setStorageOK(false);setStorageError('Could not load saved recordings. Do not start a paid test.')}
  }
  useEffect(()=>{void refresh()},[]);
@@ -56,11 +72,11 @@ export function AwakenConversation({canStart}: {canStart:boolean}){
    ac=new AudioContext();await ac.resume();const dest=ac.createMediaStreamDestination();
    const rec=new MediaRecorder(dest.stream,{mimeType:MediaRecorder.isTypeSupported('audio/webm;codecs=opus')?'audio/webm;codecs=opus':'audio/webm'});
    const osc=ac.createOscillator(),gain=ac.createGain();gain.gain.value=.025;osc.connect(gain);gain.connect(dest);
-   const capture=await createCapture(rec,()=>{},'test');rec.start(500);osc.start();await new Promise(r=>setTimeout(r,1600));osc.stop();
+   const capture=await createCapture(rec,()=>{},'test');rec.start(500);osc.start();await new Promise(r=>setTimeout(r,800));await ensureSession(true);await new Promise(r=>setTimeout(r,800));osc.stop();
    const result=await capture.finish(true);if(result.state!=='complete'||!result.bytes)throw Error('Storage did not confirm audio');
    const check=await fetch(storage+'?id='+capture.id,{cache:'no-store'});const bytes=await check.arrayBuffer();
    if(!check.ok||bytes.byteLength!==result.bytes)throw Error('Retrieved audio length differs');
-   await ac.decodeAudioData(bytes.slice(0));setStatus('Automatic save verified: saved audio retrieved and decoded. Refresh to confirm it remains.');
+   await ac.decodeAudioData(bytes.slice(0));setStatus('Automatic save verified across session renewal: saved audio retrieved and decoded. Refresh to confirm it remains.');
   }catch(e){setStatus('Storage test failed: '+(e instanceof Error?e.message:'unknown'))}
   finally{if(ac)await ac.close();await refresh();running.current=false;setBusy(false)}
  }
@@ -71,7 +87,7 @@ export function AwakenConversation({canStart}: {canStart:boolean}){
  const rec=new MediaRecorder(dest.stream,{mimeType:MediaRecorder.isTypeSupported('audio/webm;codecs=opus')?'audio/webm;codecs=opus':'audio/webm'});
  let capture:Awaited<ReturnType<typeof createCapture>>|undefined;let previous:Signed|undefined;let nextTime=ac.currentTime;let began=false;let complete=false;
  const controller=new AbortController();abort.current=controller;
- const post=(body:unknown)=>fetch(endpoint,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal});
+ const post=async(body:unknown)=>{await ensureSession(true);return fetch(endpoint,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal});};
  function play(buffer:AudioBuffer){if(!began){rec.start(3000);began=true}const node=ac.createBufferSource();node.buffer=buffer;node.connect(mixer);nextTime=Math.max(ac.currentTime+.05,nextTime);node.start(nextTime);nextTime+=buffer.duration;}
  function playPCM(delta:string){const b=atob(delta);if(b.length%2)throw Error('bad PCM');const buf=ac.createBuffer(1,b.length/2,24000),d=buf.getChannelData(0);for(let j=0;j<d.length;j++){let n=b.charCodeAt(j*2)|(b.charCodeAt(j*2+1)<<8);if(n>=32768)n-=65536;d[j]=n/32768}play(buf)}
  const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
