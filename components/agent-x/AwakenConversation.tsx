@@ -120,3 +120,14 @@ export function AwakenConversation({canStart}: {canStart:boolean}){
  }
  return <section><p role="status">{status}</p>{storageError&&<p>{storageError}</p>}<button disabled={busy||!canStart||!storageOK} onClick={()=>void smoke()}>Test automatic save (no AI cost)</button> <button disabled={busy||!canStart||!storageOK||!saved.some(r=>r.kind==='test'&&r.state==='complete'&&r.total_bytes>0)} onClick={()=>void start()}>Start full Awaken recording</button> <button disabled={!busy} onClick={()=>abort.current?.abort()}>Stop and preserve recording</button>{file&&<p><audio controls src={file}/><a download="SAI-Stone-Awaken-full-conversation.webm" href={file}>Save recorded conversation</a></p>}{transcript&&<p><a download="SAI-Stone-Awaken-full-transcript.json" href={transcript}>Save conversation text</a></p>}<h2>Automatically saved recordings</h2><button disabled={busy} onClick={()=>void refresh()}>Refresh saved recordings</button>{saved.length===0&&<p>No saved recordings yet.</p>}{saved.map(r=><p key={r.id}>{r.kind==='test'?'Storage test':'Awaken conversation'} — {r.state==='recording'?'In progress or interrupted':r.state} — {new Date(r.created_at).toLocaleString()} — {r.total_bytes.toLocaleString()} bytes {r.total_bytes>0&&<a href={storage+'?id='+r.id} download>Download saved audio</a>}</p>)}<div>{turns.map((t,i)=><p key={i}><strong>{t.role==='assistant'?'Stone':'Daniel'}:</strong> {t.content}</p>)}</div></section>
 }
+
+// No private recordings or curriculum are rendered until the server verifies the renewed actor.
+export function AwakenSessionRecovery(){
+ const [busy,setBusy]=useState(false),[error,setError]=useState(false);
+ async function recover(){
+  setBusy(true);setError(false);
+  try{await ensureSession(true);window.location.reload()}
+  catch{setError(true);setBusy(false)}
+ }
+ return <main><h1>Restore your private session</h1><p>Your sign-in needs renewal before saved recordings can be opened.</p><button disabled={busy} onClick={()=>void recover()}>{busy?'Renewing session…':'Renew session'}</button>{error&&<p role="alert">Renewal was unavailable. <a href="/sign-in?next=%2Fsai%2Fawaken-conversation">Sign in again</a>.</p>}</main>
+}
