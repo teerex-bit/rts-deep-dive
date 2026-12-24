@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - work/agent-x-app-pilot-20261221
+      - work/sai-native-live-webrtc-20261224
   workflow_dispatch:
 permissions:
   contents: read
