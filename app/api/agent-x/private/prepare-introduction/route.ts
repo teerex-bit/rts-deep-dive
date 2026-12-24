@@ -6,7 +6,7 @@ import {configuredLiveGuideVoice} from '../../../../../server/services/agent-x-l
 import {createLiveStoneRenderer} from '../../../../../server/ai/agent-x-live-stone-renderer';
 import {createLiveStoneBudget} from '../../../../../server/services/agent-x-live-stone-budget';
 import {preparedIntroductionStore} from '../../../../../server/services/agent-x-prepared-introduction';
-import {prepareNextIntroductionClip} from '../../../../../server/services/agent-x-voice/prepared-introduction.mjs';
+import {prepareNextIntroductionClip,diagnoseNextIntroductionClip,type FixedVerificationEvidence} from '../../../../../server/services/agent-x-voice/prepared-introduction.mjs';
 import {splitVoiceChunks} from '../../../../../server/services/agent-x-voice-chunks';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -23,7 +23,9 @@ export async function POST(request:Request){
     catch{return false;}
   };
   if(!actorId||!await authorize())return reply('authentication_required',401);
-  const renderer=createLiveStoneRenderer(config.apiKey);
+  const diagnostic=new URL(request.url).searchParams.get('diagnose')==='1';
+  let evidence:FixedVerificationEvidence|undefined;
+  const renderer=createLiveStoneRenderer(config.apiKey,fetch,diagnostic?sample=>{evidence=sample;}:undefined);
   if(Number.isFinite(renderer.diagnosticUntil)&&Number(renderer.diagnosticUntil)>Date.now())return reply('disabled',404);
   // One operator prefill at a time across instances; never hold a database
   // transaction open during a provider call.
@@ -37,10 +39,17 @@ export async function POST(request:Request){
     const source=resolveApprovedAgentXSession('introduction',snapshots.sources);
     const store=preparedIntroductionStore(config.database);
     const budget=createLiveStoneBudget(config.database);
-    const result=await prepareNextIntroductionClip({source,splitChunks:splitVoiceChunks,
+    const operation={source,splitChunks:splitVoiceChunks,
       listHashes:()=>store.listHashes(source.scriptVersion),authorize,
-      reserve:text=>budget.reserve({actorId,revision:0,handle:'prepared-introduction-operator'}, {turnId:'prepared-introduction',index:0,inputCharacters:text.length}),
-      render:text=>renderer.render(text),store:row=>store.write(row)});
+      reserve:(text:string)=>budget.reserve({actorId,revision:0,handle:'prepared-introduction-operator'}, {turnId:'prepared-introduction',index:0,inputCharacters:text.length}),
+      render:(text:string)=>renderer.render(text)};
+    if(diagnostic){
+      const result=await diagnoseNextIntroductionClip({...operation,readEvidence:()=>evidence});
+      // Fixed diagnostic status only. Never log authored or transcribed text or audio.
+      console.info('SAI_PREPARED_INTRO_DIAGNOSTIC',result.kind);
+      return Response.json(result,{headers:{'cache-control':'no-store'}});
+    }
+    const result=await prepareNextIntroductionClip({...operation,store:row=>store.write(row)});
     console.info('SAI_PREPARED_INTRO',JSON.stringify(result));
     return Response.json(result,{headers:{'cache-control':'no-store'}});
   }catch{return reply('unavailable',503);}

@@ -42,7 +42,7 @@ const failure=(stage:string,status?:number)=>{
   // provider rejection, safety and accounting failures are not retried here.
   return {kind:'provider_error' as const,retryable:['live_capture_timeout_mismatch','live_capture_transcript_mismatch','verification_word_mismatch'].includes(stage),...(stage==='verification_word_mismatch'?{splitWavRetry:true}:{})};
 };
-export function createLiveStoneRenderer(apiKey:string,fetcher:typeof fetch=fetch):VoiceDependencies['renderer']{
+export function createLiveStoneRenderer(apiKey:string,fetcher:typeof fetch=fetch,observeVerification?: (sample:Readonly<{transcript:string;bytes:Uint8Array;matches:boolean}>)=>void):VoiceDependencies['renderer']{
   const diagnosticUntil=diagnosticDeadline();
   return {diagnosticUntil,async render(text){
     if(process.env.VERCEL_ENV!=='preview'||process.env.RTS_AGENT_X_GPT_LIVE_ENABLED!=='1'||!apiKey||!text.trim()||text.length>300)return {kind:'provider_error'};
@@ -71,9 +71,12 @@ export function createLiveStoneRenderer(apiKey:string,fetcher:typeof fetch=fetch
       stage='verification_decode';
       const result=await check.json() as {text?:unknown};
       if(typeof result.text!=='string')return failure('verification_format');
-      if(!sameSpokenWords(text,result.text))return failure('verification_word_mismatch');
+      const matches=sameSpokenWords(text,result.text);
+      // Only the authenticated fixed-source operator diagnostic supplies an observer.
+      // Never log or persist this evidence in participant conversations.
+      observeVerification?.({transcript:result.text,bytes:bytes.slice(),matches});
+      if(!matches)return failure('verification_word_mismatch');
       return {kind:'success',verified:true,transcript:text,bytes,usage:{inputCharacters:text.length,outputBytes:bytes.length}};
     }catch(error){const failed=failure(stage==='live_capture'?captureFailureStage(error):stage);return diagnostic?{kind:'provider_error'}:failed;}
   }};
 }
-

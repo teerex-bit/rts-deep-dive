@@ -132,3 +132,31 @@ export async function prepareNextIntroductionClip({source,splitChunks,listHashes
   await store({...key,verified:true,audioHash:digest(result.bytes),bytes:result.bytes});
   return {kind:'prepared',total:catalog.length,remaining:missing.length-1};
 }
+
+// Operator-only diagnostic for the next missing fixed source clip. One
+// reservation, no retry and no cache write. Return rejected evidence only
+// after independent transcription and a fresh authorization check.
+export async function diagnoseNextIntroductionClip({source,splitChunks,listHashes,authorize,reserve,render,readEvidence}){
+  const catalog=preparedIntroductionCatalog(source,splitChunks);
+  if(!catalog.length)return {kind:'unavailable'};
+  if(!await authorize())return {kind:'authentication_required'};
+  const present=new Set(await listHashes());
+  const missing=catalog.find(item=>!present.has(item.textHash));
+  if(!missing)return {kind:'ready',total:catalog.length,remaining:0};
+  const {text}=missing;
+  const reservation=await reserve(text);
+  if(!reservation)return {kind:'budget_blocked'};
+  if(!await authorize()){
+    try{await reservation.settle({kind:'not_dispatched',usage:null});}catch{return {kind:'accounting_error'};}
+    return {kind:'authentication_required'};
+  }
+  let result;
+  try{result=await render(text);}catch{result={kind:'provider_error'};}
+  try{await reservation.settle({kind:result.kind,usage:result.usage??null});}catch{return {kind:'accounting_error'};}
+  if(!await authorize())return {kind:'authentication_required'};
+  const evidence=readEvidence();
+  if(!evidence||typeof evidence.transcript!=='string'||evidence.transcript.length>3000||
+     typeof evidence.matches!=='boolean'||!validWav(evidence.bytes))return {kind:'voice_unavailable'};
+  return {kind:'diagnostic',expected:text,transcribed:evidence.transcript,matched:evidence.matches,
+    audioBase64:Buffer.from(evidence.bytes).toString('base64')};
+}

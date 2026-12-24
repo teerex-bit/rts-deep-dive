@@ -124,3 +124,28 @@ test('authorization loss in prepared fragment recovery settles an unused reserva
  assert.equal(result.kind,'authentication_required');assert.equal(reservations,3);assert.equal(renders,2);assert.equal(writes,0);
  assert.deepEqual(settled,['provider_error','success','not_dispatched']);
 });
+
+test('operator diagnostic returns only the actual fixed missing clip transcription and rejected audio without preparing it',async()=>{
+ const {diagnoseNextIntroductionClip,preparedIntroductionCatalog}=await import('../../server/services/agent-x-voice/prepared-introduction.mjs');
+ const saved=preparedIntroductionCatalog(source,split).slice(0,1).map(x=>x.textHash);
+ let evidence,settled=[],calls=[];
+ const bytes=pcmWav([Buffer.from([1,2,3,4])]);
+ const result=await diagnoseNextIntroductionClip({source,splitChunks:split,listHashes:async()=>saved,authorize:async()=>true,
+  reserve:async text=>{calls.push(['reserve',text]);return{async settle(r){settled.push(r.kind);}};},
+  render:async text=>{calls.push(['render',text]);evidence={transcript:'First authorized sentence.',bytes,matches:false};return{kind:'provider_error'};},
+  readEvidence:()=>evidence});
+ assert.deepEqual(calls,[['reserve','First authorized passage.'],['render','First authorized passage.']]);
+ assert.deepEqual(settled,['provider_error']);
+ assert.deepEqual(result,{kind:'diagnostic',expected:'First authorized passage.',transcribed:'First authorized sentence.',matched:false,audioBase64:bytes.toString('base64')});
+});
+test('operator diagnostic fails closed if authorization is lost or independent transcript is unavailable',async()=>{
+ const {diagnoseNextIntroductionClip}=await import('../../server/services/agent-x-voice/prepared-introduction.mjs');
+ for(const authLoss of [true,false]){
+  let rendered=0,settled=0;const result=await diagnoseNextIntroductionClip({source,splitChunks:split,listHashes:async()=>[],authorize:async()=>!authLoss||rendered===0,
+   reserve:async()=>({async settle(){settled++;}}),
+   render:async()=>{rendered++;return{kind:'provider_error'};},
+   readEvidence:()=>undefined});
+  assert.equal(result.kind,authLoss?'authentication_required':'voice_unavailable');assert.equal(rendered,1);assert.equal(settled,1);
+  assert.equal('transcribed' in result,false);assert.equal('audioBase64' in result,false);
+ }
+});
