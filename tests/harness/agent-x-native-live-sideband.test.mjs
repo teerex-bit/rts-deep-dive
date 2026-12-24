@@ -44,3 +44,12 @@ test('uses the official same-session attach URL with key in server headers only'
  assert.equal(socket.options.handshakeTimeout,10000);
  assert.throws(()=>nativeLiveSidebandTransport('../wrong','test_key',Socket));
 });
+
+import {createNativeKnowledgeConversation,nativeKnowledgeIndex} from '../../server/ai/agent-x-native-knowledge.mjs';
+test('same server sideband returns approved knowledge to the delegated Live session without browser changes',async()=>{
+ const f=fake();const index=nativeKnowledgeIndex({governance:{standard:{paragraphs:['Guide with patience.']},knowledge:{paragraphs:['The soul integrates the person.']},alignment:{paragraphs:['Formation takes time.']}},sections:[{sessionKey:'introduction',paragraphs:['God welcomes us.']}],introduction:[{text:'God welcomes us.'}]});
+ assert.equal(await armNativeLiveSideband('live_example',{...f.deps,knowledgeFactory:send=>createNativeKnowledgeConversation(index,{send})}),true);
+ emit(f.socket,{type:'session.input_transcript.delta',delta:'What is the soul?'});emit(f.socket,{type:'session.delegation.created',delegation:{id:'item_question',target:'client'}});
+ assert.equal(f.sent[0].type,'session.thinking.append');assert.equal(f.sent[0].delegation_id,'item_question');assert.match(f.sent[0].content,/The soul integrates the person/);assert.equal(f.sent.at(-1).type,'session.instructions.append');assert.deepEqual(f.reports,[]);
+ emit(f.socket,{type:'session.closed',usage:{seconds:5}});await f.jobs[0];
+});

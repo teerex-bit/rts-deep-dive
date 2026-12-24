@@ -1,3 +1,6 @@
+import {agentXSessions} from '../../../../../domain/agent-x-sessions';
+import {readGuideGovernance} from '../../../../../server/ai/agent-x-guide';
+import {nativeKnowledgeIndex,createNativeKnowledgeConversation} from '../../../../../server/ai/agent-x-native-knowledge.mjs';
 import {randomUUID} from 'node:crypto';
 import {waitUntil} from '@vercel/functions';
 import WebSocket from 'ws';
@@ -5,7 +8,7 @@ import {privatePilotConfig,verifiedPrivateActor} from '../../../../../server/ser
 import {requireActor} from '../../../../../server/auth/require-actor';
 import {loadAgentXPilotSources} from '../../../../../server/ai/agent-x-vault-sources';
 import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-approved-source';
-import {preparedIntroductionCatalog} from '../../../../../server/services/agent-x-voice/prepared-introduction.mjs';
+import {introSpokenText} from '../../../../../server/services/agent-x-voice/prepared-introduction.mjs';
 import {splitVoiceChunks} from '../../../../../server/services/agent-x-voice-chunks';
 import {createNativeLiveEntry,NATIVE_LIVE_PROOF_RESERVATION_MICROUSD} from '../../../../../server/services/agent-x-native-live-entry.mjs';
 import {createNativeLiveSession} from '../../../../../server/services/agent-x-native-live.mjs';
@@ -42,20 +45,25 @@ export async function POST(request:Request){
    if(resultRow.rowCount!==1)throw Error('Accounting unavailable');
   }};
  };
+ let knowledge:ReturnType<typeof nativeKnowledgeIndex>|undefined;
  return createNativeLiveEntry({
   trustedOrigin:config.trustedOrigin,authorize,
   readExcerpt:async()=>{
    const snapshots=await loadAgentXPilotSources(config.database);
    const source=resolveApprovedAgentXSession('introduction',snapshots.sources);
-   const passage=preparedIntroductionCatalog(source,splitVoiceChunks).slice(1).find(p=>p.text.length>=45&&p.text.length<=100);
+   const opening=introSpokenText(source);
+   if(!opening)throw Error('Approved Introduction unavailable');
+   const catalog=splitVoiceChunks(opening).filter(p=>p.trim()).map(text=>({text:text.trim()}));
+   knowledge=nativeKnowledgeIndex({governance:readGuideGovernance(snapshots.governance),sections:agentXSessions.map(s=>resolveApprovedAgentXSession(s.key,snapshots.sources)),introduction:catalog});
+   const passage=catalog.find(p=>p.text.length>=45&&p.text.length<=100);
    if(!passage)throw Error('Approved excerpt unavailable');
    return passage.text;
   },
-  create:input=>createNativeLiveSession(input,{
+  create:input=>createNativeLiveSession({...input,knowledgeEnabled:true},{
    apiKey:config.apiKey,authorize,reserve,
    watchdog:sessionId=>armNativeLiveSideband(sessionId,{
     connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),
-    hold:waitUntil,report:(result)=>console.info('SAI_NATIVE_LIVE_FINAL',result.kind,'seconds' in result?result.seconds:null)
+    hold:waitUntil,knowledgeFactory:(send:(event:object)=>void)=>{if(!knowledge)throw Error('Protected sources unavailable');return createNativeKnowledgeConversation(knowledge,{send});},report:(result)=>console.info('SAI_NATIVE_LIVE_FINAL',result.kind,'seconds' in result?result.seconds:null)
    })
   })
  })(request);

@@ -2,11 +2,12 @@
 // WebRTC proof. This is a best-effort cutoff, NOT a provider lifetime guarantee.
 // The caller must reserve a reviewed worst-case charge independently.
 export async function armNativeLiveSideband(sessionId,{
- connect,hold,report=()=>{},deadlineMs=60000,setTimer=setTimeout,clearTimer=clearTimeout
+ connect,hold,report=()=>{},knowledgeFactory,deadlineMs=60000,setTimer=setTimeout,clearTimer=clearTimeout
 }={}){
  if(typeof sessionId!=='string'||!sessionId||sessionId.length>256||
    typeof connect!=='function'||typeof hold!=='function'||
    !Number.isSafeInteger(deadlineMs)||deadlineMs<1000||deadlineMs>60000)return false;
+ let knowledgeHandler;
  let socket,connectTimer,deadline,drain,done=false,opened=false;
  let resolveReady,resolveFinal;
  const ready=new Promise(resolve=>{resolveReady=resolve});
@@ -30,6 +31,7 @@ export async function armNativeLiveSideband(sessionId,{
    // knowingly be released without the server's lifecycle hook.
    hold(final);
    socket=connect(sessionId);
+   if(typeof knowledgeFactory==='function')knowledgeHandler=knowledgeFactory(event=>{if(!done&&opened)socket.send(JSON.stringify(event))});
    connectTimer=setTimer(()=>finish({kind:'unconfirmed'}),10000);
    socket.on('open',()=>{
      if(done||opened)return;opened=true;clearTimer(connectTimer);
@@ -43,6 +45,7 @@ export async function armNativeLiveSideband(sessionId,{
        const seconds=e.usage?.seconds;
        finish({kind:'closed',seconds:typeof seconds==='number'&&Number.isFinite(seconds)&&seconds>=0?seconds:null});
      }else if(e.type==='error')finish({kind:'unconfirmed'});
+     else if(knowledgeHandler)try{knowledgeHandler(e)}catch{close()}
    });
    socket.on('error',()=>finish({kind:'unconfirmed'}));
    socket.on('close',()=>finish({kind:'unconfirmed'}));
