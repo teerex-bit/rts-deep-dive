@@ -49,3 +49,13 @@ export async function armNativeLiveSideband(sessionId,{
  }catch{finish({kind:'unconfirmed'})}
  return ready;
 }
+
+// Pass the repository's Node ws constructor; never expose the key or attach URL
+// through the browser endpoint. Accept only an opaque path-safe session ID.
+export function nativeLiveSidebandTransport(sessionId,apiKey,Socket){
+ if(typeof sessionId!=='string'||!/^live_[A-Za-z0-9_-]{1,250}$/.test(sessionId)||
+    typeof apiKey!=='string'||!apiKey||typeof Socket!=='function')throw Error('Invalid Live sideband configuration');
+ return new Socket('wss://api.openai.com/v1/live/sessions/'+sessionId+'/attach',{
+   headers:{Authorization:'Bearer '+apiKey},handshakeTimeout:10000,maxPayload:1024*1024,perMessageDeflate:false
+ });
+}
