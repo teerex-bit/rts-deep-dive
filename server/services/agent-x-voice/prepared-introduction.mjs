@@ -2,6 +2,7 @@
 // snapshot from the authenticated server; no authored content or user data
 // is embedded in this repository.
 import {createHash} from 'node:crypto';
+import {splitRetry,joinVerifiedWavs} from './private-voice-session.mjs';
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const model='gpt-live-1.1',voice='vesper';
 const headings=['Approved introduction — spoken text',
@@ -87,18 +88,47 @@ export async function prepareNextIntroductionClip({source,splitChunks,listHashes
   const missing=catalog.filter(item=>!present.has(item.textHash));
   if(!missing.length)return {kind:'ready',total:catalog.length,remaining:0};
   const {text,...key}=missing[0];
-  const reservation=await reserve(text);
-  if(!reservation)return {kind:'budget_blocked'};
-  if(!await authorize()){
-    try{await reservation.settle({kind:'not_dispatched',usage:null});}catch{return {kind:'accounting_error'};}
-    return {kind:'authentication_required'};
+  // Match the regular verified live recovery path: one whole attempt,
+  // then only an explicitly retryable render may get a bounded recovery.
+  // Each fragment is independently authorized, reserved and settled.
+  const attempt=async expected=>{
+    const reservation=await reserve(expected);
+    if(!reservation)return {control:{kind:'budget_blocked'}};
+    if(!await authorize()){
+      try{await reservation.settle({kind:'not_dispatched',usage:null});}catch{return {control:{kind:'accounting_error'}};}
+      return {control:{kind:'authentication_required'}};
+    }
+    let result;
+    try{result=await render(expected);}catch{result={kind:'provider_error'};}
+    try{await reservation.settle({kind:result.kind,usage:result.usage??null});}catch{return {control:{kind:'accounting_error'}};}
+    if(!await authorize())return {control:{kind:'authentication_required'}};
+    return {result};
+  };
+  const verified=(result,expected)=>result.kind==='success'&&result.verified===true&&
+    result.diagnostic!==true&&result.transcript===expected&&validWav(result.bytes);
+  const first=await attempt(text);
+  if(first.control)return first.control;
+  let result=first.result;
+  if(result.kind==='provider_error'&&result.retryable===true){
+    const fragments=result.splitWavRetry===true?splitRetry(text):null;
+    if(fragments){
+      const parts=[];
+      for(const fragment of fragments){
+        const recovered=await attempt(fragment);
+        if(recovered.control)return recovered.control;
+        if(!verified(recovered.result,fragment))return {kind:'voice_unavailable'};
+        parts.push(recovered.result.bytes);
+      }
+      try{result={kind:'success',verified:true,transcript:text,bytes:joinVerifiedWavs(parts)};}
+      catch{return {kind:'voice_unavailable'};}
+    }else{
+      const recovered=await attempt(text);
+      if(recovered.control)return recovered.control;
+      result=recovered.result;
+    }
   }
-  let result;
-  try{result=await render(text);}catch{result={kind:'provider_error'};}
-  try{await reservation.settle({kind:result.kind,usage:result.usage??null});}catch{return {kind:'accounting_error'};}
+  if(!verified(result,text))return {kind:'voice_unavailable'};
   if(!await authorize())return {kind:'authentication_required'};
-  if(result.kind!=='success'||result.verified!==true||result.diagnostic===true||
-     result.transcript!==text||!validWav(result.bytes))return {kind:'voice_unavailable'};
   await store({...key,verified:true,audioHash:digest(result.bytes),bytes:result.bytes});
   return {kind:'prepared',total:catalog.length,remaining:missing.length-1};
 }

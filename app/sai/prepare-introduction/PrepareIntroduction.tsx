@@ -6,21 +6,17 @@ export function PrepareIntroduction(){
   async function prepare(){
     if(running)return;
     stop.current=false;setRunning(true);setStatus('Checking approved clips…');
-    let failures=0;
     try{
       // Explicit operator action, one separately reserved request at a time.
-      // Bound retries and stop on accounting, budget, access or transport failure.
-      for(let attempts=0;attempts<120&&!stop.current;attempts++){
+      // Server owns bounded recovery; do not repeat a failed clip from this loop.
+      for(let attempts=0;attempts<34&&!stop.current;attempts++){
         const response=await fetch('/api/agent-x/private/prepare-introduction',{method:'POST',cache:'no-store'});
         const result=await response.json();
         if(result.kind==='ready'||(result.kind==='prepared'&&result.remaining===0)){
           setStatus(`All ${result.total} fixed clips prepared and verified.`);return;
         }
         if(result.kind==='prepared'){
-          failures=0;setStatus(`${result.total-result.remaining} of ${result.total} fixed clips verified.`);continue;
-        }
-        if(result.kind==='voice_unavailable'&&++failures<3){
-          setStatus('Verification did not pass; retrying the same missing clip.');continue;
+          setStatus(`${result.total-result.remaining} of ${result.total} fixed clips verified.`);continue;
         }
         setStatus(`Preparation stopped: ${result.kind??'unavailable'}.`);return;
       }

@@ -11,7 +11,7 @@ const resumeCommands = new Set(['resume','continue','keep going']);
 
 // Split a previously failed exact passage, never rewrite it. Prefer a
 // sentence boundary near the centre; otherwise use the nearest whitespace.
-function splitRetry(text) {
+export function splitRetry(text) {
   if(text.trim().length<48)return null;
   const center=text.length/2;
   const points=[...text.matchAll(/\s+/g)].map(m=>m.index+m[0].length).filter(i=>i>=text.length*.30&&i<=text.length*.70&&text.slice(0,i).trim()&&text.slice(i).trim());
@@ -21,7 +21,7 @@ function splitRetry(text) {
 }
 // Only join the exact PCM16 mono 24kHz WAV format returned by the live
 // renderer. Each fragment must have independently passed word verification.
-function joinVerifiedWavs(parts) {
+export function joinVerifiedWavs(parts) {
   const pcm=parts.map(bytes=>{
     const b=Buffer.from(bytes);
     if(b.length<46||b.toString('ascii',0,4)!=='RIFF'||b.readUInt32LE(4)!==b.length-8||

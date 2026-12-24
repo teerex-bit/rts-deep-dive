@@ -10,7 +10,8 @@ import {prepareNextIntroductionClip} from '../../../../../server/services/agent-
 import {splitVoiceChunks} from '../../../../../server/services/agent-x-voice-chunks';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
-export const maxDuration=90;
+// The bounded whole-plus-two-fragment recovery may outlast one render.
+export const maxDuration=180;
 const reply=(kind:string,status=200)=>Response.json({kind},{status,headers:{'cache-control':'no-store'}});
 export async function POST(request:Request){
   if(process.env.VERCEL_ENV!=='preview'||process.env.RTS_AGENT_X_GPT_LIVE_ENABLED!=='1'||configuredLiveGuideVoice()!=='vesper')return reply('disabled',404);
