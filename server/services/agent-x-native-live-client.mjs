@@ -1,7 +1,7 @@
 // Browser-side, dependency-injected WebRTC transport for the native SAI proof.
 // The application session endpoint must be authenticated and reserve its
 // maximum paid lifetime before returning a peer answer.
-export async function openNativeLive({peer,stream,audio,exchange,onEvent=()=>{},onStage=()=>{},setTimer=setTimeout,clearTimer=clearTimeout,deadlineMs=60000}){
+export async function openNativeLive({peer,stream,audio,exchange,onEvent=()=>{},onStage=()=>{},onMedia=()=>{},makeStream=track=>new MediaStream([track]),setTimer=setTimeout,clearTimer=clearTimeout,deadlineMs=60000}){
   if(!peer||!stream||!audio||typeof exchange!=='function')throw Error('Missing browser audio transport');
   let ended=false,ready=false,closing=false,confirmed=false,timer,drain,channel;
   const cleanup=()=>{
@@ -22,7 +22,16 @@ export async function openNativeLive({peer,stream,audio,exchange,onEvent=()=>{},
   try{
     onStage("peer setup");
     for(const track of stream.getAudioTracks())peer.addTrack(track,stream);
-    peer.addEventListener('track',event=>{if(!ended&&event.streams[0])audio.srcObject=event.streams[0]});
+    peer.addEventListener('track',event=>{
+      if(ended||event.track?.kind==='video')return;
+      const incoming=event.track?makeStream(event.track):event.streams?.[0];
+      if(!incoming)return;
+      audio.srcObject=incoming;
+      onMedia('Remote audio track received');
+      if(typeof audio.play==='function')Promise.resolve().then(()=>audio.play()).then(()=>{
+        if(!ended)onMedia('Remote audio playback started');
+      }).catch(()=>{if(!ended)onMedia('Playback blocked. Tap Play in the audio controls.');});
+    });
     channel=peer.createDataChannel('oai-events');
     channel.addEventListener('message',({data})=>{
       if(ended)return;
@@ -66,4 +75,16 @@ export function nativeLiveDiagnostic(stage,error){
  const safeKind=Object.hasOwn(reasons,error?.kind)?reasons[error.kind]:null;
  const status=Number.isInteger(error?.status)&&error.status>=400&&error.status<=599?" (HTTP "+error.status+")":"";
  return stage+": "+(safeKind||names||(stage==="ICE gathering"?"ICE gathering did not complete":"operation failed"))+status+".";
+}
+
+// Read numeric WebRTC media counters only. No audio, transcript, IP, or identifiers.
+export function nativeLiveMediaCounters(reports){
+ const counters={sent:null,received:null,micEnergy:null};
+ for(const report of reports.values()){
+  if((report.kind??report.mediaType)!=='audio')continue;
+  if(report.type==='outbound-rtp'&&Number.isFinite(report.packetsSent))counters.sent=(counters.sent??0)+report.packetsSent;
+  if(report.type==='inbound-rtp'&&Number.isFinite(report.packetsReceived))counters.received=(counters.received??0)+report.packetsReceived;
+  if(report.type==='media-source'&&Number.isFinite(report.totalAudioEnergy))counters.micEnergy=(counters.micEnergy??0)+report.totalAudioEnergy;
+ }
+ return counters;
 }

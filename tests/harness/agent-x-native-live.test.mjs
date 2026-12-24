@@ -64,3 +64,22 @@ test('operator diagnostics identify microphone and server origin errors without 
  assert.equal(nativeLiveDiagnostic('private session request',{kind:'forbidden',status:403,message:'secret'}),'private session request: private origin rejected (HTTP 403).');
  assert.equal(nativeLiveDiagnostic('remote SDP answer',{name:'evil',kind:'secret',message:'secret'}),'remote SDP answer: operation failed.');
 });
+
+import {nativeLiveMediaCounters} from '../../server/services/agent-x-native-live-client.mjs';
+test('startup greeting is trusted and asks SAI to speak before listening',()=>{
+ const config=nativeLiveConfig(sample).session;
+ assert.equal(config.input[0].role,'developer');assert.match(config.input[0].content[0].text,/Begin now/);
+ assert.equal(config.client.data_channel.allowed_client_events.length,1);
+});
+test('media counters distinguish RTP and microphone energy without copying identifying fields',()=>{
+ const reports=new Map([[1,{kind:'audio',type:'outbound-rtp',packetsSent:5,id:'private'}],[2,{kind:'audio',type:'inbound-rtp',packetsReceived:8}],[3,{kind:'audio',type:'media-source',totalAudioEnergy:0.25}],[4,{kind:'video',type:'outbound-rtp',packetsSent:20}]]);
+ assert.deepEqual(nativeLiveMediaCounters(reports),{sent:5,received:8,micEnergy:0.25});assert.deepEqual(nativeLiveMediaCounters(new Map()),{sent:null,received:null,micEnergy:null});
+});
+test('remote streamless audio track is attached and explicitly played',async()=>{
+ const events={},channelEvents={},media=[];let played=0;
+ const channel={readyState:'open',addEventListener:(k,f)=>channelEvents[k]=f,send:()=>{},close:()=>{}};
+ const peer={iceGatheringState:'complete',localDescription:{sdp:offer},addTrack:()=>{},addEventListener:(k,f)=>events[k]=f,createDataChannel:()=>channel,createOffer:async()=>({sdp:offer}),setLocalDescription:async()=>{},setRemoteDescription:async()=>{},close:()=>{}};
+ const track={kind:'audio',stop:()=>{}};const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};const audio={srcObject:null,play:async()=>{played++}};
+ await openNativeLive({peer,stream,audio,exchange:async()=>({sdp:offer}),makeStream:t=>({track:t}),onMedia:s=>media.push(s),setTimer:()=>1,clearTimer:()=>{}});
+ events.track({track,streams:[]});await new Promise(r=>setImmediate(r));assert.deepEqual(audio.srcObject,{track});assert.equal(played,1);assert.deepEqual(media,['Remote audio track received','Remote audio playback started']);
+});

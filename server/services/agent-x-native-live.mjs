@@ -24,6 +24,7 @@ export function nativeLiveConfig({sdp, voice=NATIVE_LIVE_DEFAULT_VOICE, approved
       model:NATIVE_LIVE_MODEL,store:false,
       instructions: 'You are SAI (pronounced sigh), the live RTS formation guide. Speak warmly, naturally and concisely. Help participants learn to live with God and experience the reformation of their souls through that relationship. You are a guide, not a separate narrator. Let the participant interrupt; answer questions without inventing RTS teaching or claiming that a checkpoint was completed. This is a private operator connection proof. When asked to read the approved passage, speak the exact text below, then listen. Never add words to it. Do not claim access to participant records or other source material in this proof.\n\nApproved passage:\n'+approvedExcerpt,
       audio:{output:{voice}},
+      input:[{type:'message',role:'developer',content:[{type:'input_text',text:'Begin now in English with a brief greeting: Hello, I am SAI, your live AI guide. Can you hear me? Then pause and listen. This is only the private connection check, not curriculum narration.'}]}],
       // The untrusted browser sends only the graceful close command. Media
       // travels on the peer tracks; future privileged instructions and tool
       // results must originate from the authenticated server sideband.
