@@ -46,11 +46,11 @@ export function createLiveStoneRenderer(apiKey:string,fetcher:typeof fetch=fetch
     if(process.env.VERCEL_ENV!=='preview'||process.env.RTS_AGENT_X_GPT_LIVE_ENABLED!=='1'||!apiKey||!text.trim()||text.length>300)return {kind:'provider_error'};
     let stage='live_capture';
     try{
-      // In this founder-authorized recording only, the presence of speech captions
-      // is a capture-start signal, not a wording comparison. Wait longer for an
-      // unverified quiet tail; keep all capture/close/byte and safety bounds.
+      // Provider captions signal capture activity, not authoritative wording.
+      // A bounded quiet tail allows independent WAV transcription even when
+      // provider captions differ. Normal playback still requires exact word verification.
       const diagnostic=diagnosticUntil>0&&diagnosticDeadline()===diagnosticUntil;
-      const wav=await captureStoneSpeech(text,{voice:diagnostic?STONE_VOICE:configuredLiveGuideVoice(),connect:()=>connectLiveProvider(apiKey),match:diagnostic?diagnosticSpeechStarted:sameSpokenWords,...(diagnostic?{tailMs:3000,timeoutMs:50000}:{})});
+      const wav=await captureStoneSpeech(text,{voice:diagnostic?STONE_VOICE:configuredLiveGuideVoice(),connect:()=>connectLiveProvider(apiKey),match:diagnosticSpeechStarted,tailMs:3000,timeoutMs:50000});
       stage='verification_prepare';
       const bytes=new Uint8Array(wav);
       if(diagnostic){
