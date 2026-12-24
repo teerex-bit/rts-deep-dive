@@ -34,3 +34,13 @@ test('rejects missing server lifecycle and failed attachment without claiming ar
  assert.equal(await armNativeLiveSideband('live_example',g.deps),false);
  await g.jobs[0];assert.deepEqual(g.reports,[{kind:'unconfirmed'}]);
 });
+
+import {nativeLiveSidebandTransport} from '../../server/ai/agent-x-native-live-sideband.mjs';
+test('uses the official same-session attach URL with key in server headers only',()=>{
+ class Socket{constructor(url,options){this.url=url;this.options=options}}
+ const socket=nativeLiveSidebandTransport('live_example','test_key',Socket);
+ assert.equal(socket.url,'wss://api.openai.com/v1/live/sessions/live_example/attach');
+ assert.equal(socket.options.headers.Authorization,'Bearer test_key');
+ assert.equal(socket.options.handshakeTimeout,10000);
+ assert.throws(()=>nativeLiveSidebandTransport('../wrong','test_key',Socket));
+});
