@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createNativeLiveEntry,nativeLiveReservationMicrousd} from '../../server/services/agent-x-native-live-entry.mjs';
+import {createNativeLiveEntry,NATIVE_LIVE_PROOF_RESERVATION_MICROUSD} from '../../server/services/agent-x-native-live-entry.mjs';
 const origin='https://private.example';
 const sdp='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
 const request=(body={sdp},from=origin)=>new Request(origin+'/api/agent-x/private/native-live',{method:'POST',headers:{origin:from,'content-type':'application/json'},body:JSON.stringify(body)});
@@ -19,12 +19,8 @@ test('authorized route uses server excerpt and model defaults; returns only SDP 
  assert.equal(response.status,201);assert.deepEqual(await response.json(),{sdp});
  assert.deepEqual(f.calls,['excerpt',{sdp,approvedExcerpt:'Approved passage.'}]);
 });
-test('missing confirmed worst-case bound fails closed; reserve uses full active rate',()=>{
- assert.equal(nativeLiveReservationMicrousd(undefined),null);
- assert.equal(nativeLiveReservationMicrousd('not verified'),null);
- assert.equal(nativeLiveReservationMicrousd('0'),null);
- assert.equal(nativeLiveReservationMicrousd('120'),100000);
- assert.equal(nativeLiveReservationMicrousd('7200'),6000000);
+test('short operator test reserves five active minutes in the existing ledger',()=>{
+ assert.equal(NATIVE_LIVE_PROOF_RESERVATION_MICROUSD,250000);
 });
 test('provider failure produces safe status without exposing exception text',async()=>{
  const f=fixture({create:async()=>{throw Error('secret error message')}});

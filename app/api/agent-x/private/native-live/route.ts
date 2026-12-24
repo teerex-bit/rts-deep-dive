@@ -7,7 +7,7 @@ import {loadAgentXPilotSources} from '../../../../../server/ai/agent-x-vault-sou
 import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-approved-source';
 import {preparedIntroductionCatalog} from '../../../../../server/services/agent-x-voice/prepared-introduction.mjs';
 import {splitVoiceChunks} from '../../../../../server/services/agent-x-voice-chunks';
-import {createNativeLiveEntry,nativeLiveReservationMicrousd} from '../../../../../server/services/agent-x-native-live-entry.mjs';
+import {createNativeLiveEntry,NATIVE_LIVE_PROOF_RESERVATION_MICROUSD} from '../../../../../server/services/agent-x-native-live-entry.mjs';
 import {createNativeLiveSession} from '../../../../../server/services/agent-x-native-live.mjs';
 import {armNativeLiveSideband,nativeLiveSidebandTransport} from '../../../../../server/ai/agent-x-native-live-sideband.mjs';
 
@@ -17,10 +17,10 @@ export const maxDuration=180;
 const unavailable=(kind:string,status=503)=>Response.json({kind},{status,headers:{'cache-control':'no-store'}});
 export async function POST(request:Request){
  if(process.env.VERCEL_ENV!=='preview'||process.env.RTS_AGENT_X_GPT_LIVE_ENABLED!=='1'||process.env.RTS_AGENT_X_NATIVE_LIVE_ENABLED!=='1')return unavailable('disabled',404);
- // Intentionally unset until a verified provider lifetime bound is obtained.
- // A best-effort sideband or browser timer alone must never enable spending.
- const bound=nativeLiveReservationMicrousd(process.env.RTS_AGENT_X_NATIVE_LIVE_REVIEWED_MAX_BILLED_SECONDS);
- if(bound===null)return unavailable('budget_bound_unverified');
+ // Founder-directed short operator test: retain the existing ledger and
+ // conservative reservation, plus browser and server cutoff. Not a provider
+ // invoice cap; uncertain close remains an operational risk, not success.
+ const bound=NATIVE_LIVE_PROOF_RESERVATION_MICROUSD;
  const config=await privatePilotConfig();if(!config)return unavailable('disabled',404);
  if(new URL(request.url).origin!==config.trustedOrigin||request.headers.get('origin')!==config.trustedOrigin)return unavailable('forbidden',403);
  const actorId=await verifiedPrivateActor(config);

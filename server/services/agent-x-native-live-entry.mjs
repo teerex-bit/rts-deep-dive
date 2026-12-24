@@ -1,13 +1,8 @@
 import {nativeLiveOffer} from './agent-x-native-live.mjs';
-// The env setting must be a verified full billable lifetime upper bound, not
-// the local sideband timer. Never infer the value from a SIP/Realtime limit.
-export function nativeLiveReservationMicrousd(raw){
- if(typeof raw!=='string'||!/^\d+$/.test(raw))return null;
- const seconds=Number(raw);
- if(!Number.isSafeInteger(seconds)||seconds<60||seconds>7200)return null;
- // $0.05/min active, conservative whole microdollar ceiling; no backend calls.
- return Math.ceil(seconds*50000/60);
-}
+// One short, authenticated operator test: reserve five active minutes at the
+// verified $0.05/min rate, while both browser and sideband request closure
+// after 60 seconds. The reservation is not a guaranteed provider charge cap.
+export const NATIVE_LIVE_PROOF_RESERVATION_MICROUSD=250000;
 const response=(kind,status)=>Response.json({kind},{status,headers:{'cache-control':'no-store'}});
 async function readBoundedJson(request){
  if(!request.body)throw Error('Missing body');
