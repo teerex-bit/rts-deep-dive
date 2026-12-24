@@ -27,7 +27,7 @@ export async function startAgentXPilot(consent: unknown, deps: Dependencies) {
     return await createAgentXTextSession({
       repository: deps.repository, actorClient: deps.actorClient,
       model: deps.model, maxOutputTokens: deps.maxOutputTokens,
-      budget: deps.budget, provider: deps.provider,
+      budget: deps.budget, provider: deps.provider, participantHistory:deps.participantHistory,
       sources: snapshots.sources, governance: snapshots.governance,
     });
   } catch (error) {

@@ -59,7 +59,7 @@ export function createPrivateVoiceRuntimeHandler(config:Runtime,readCookies:()=>
       // same verified actor before reading the protected Vault snapshots.
       if(!await authorizeActor())return {kind:'authentication_required' as const};
       return startAgentXPilot(true,{
-        database:config.database,repository:config.repository,actorClient:client,
+        database:config.database,repository:config.repository,actorClient:client,participantHistory:config.participantHistory,
         model:config.model,maxOutputTokens:config.maxOutputTokens,budget:config.guideBudget,
         provider:config.provider,enabled:true,deployment:'preview',
       });

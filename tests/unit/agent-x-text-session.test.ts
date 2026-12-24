@@ -251,3 +251,28 @@ describe('connection-scoped voice bridge against the actual engine',()=>{
     expect(f.settle).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('participant continuity adapter in guide session',()=>{
+  it('loads owner context, saves only a verbatim selected discovery and never speaks metadata',async()=>{
+    const f=fixture();
+    const old={id:'old',sessionKey:'awaken',text:'I noticed that I get impatient.'};
+    const participantHistory={list:vi.fn(async()=>[old]),save:vi.fn(async()=>{})};
+    const session=await createAgentXTextSession({...f.deps,participantHistory});
+    if(session.kind!=='ready')throw new Error('Expected ready');
+    await session.begin();
+    expect(f.provider.respond.mock.calls[0][0].input.some(x=>x.role==='user'&&x.content.includes(old.text))).toBe(true);
+    f.provider.respond.mockResolvedValueOnce({kind:'success',text:'That is worth noticing.\n[SAI_SAVE]{"excerpt":"I noticed I rush when I am worried."}',usage:null});
+    expect(await session.send('Today I noticed I rush when I am worried.')).toMatchObject({kind:'success',text:'That is worth noticing.'});
+    expect(participantHistory.save).toHaveBeenCalledWith(actor,expect.objectContaining({sessionKey:'introduction'}),'I noticed I rush when I am worried.');
+    f.provider.respond.mockResolvedValueOnce({kind:'success',text:'Thank you.\n[SAI_SAVE]{"excerpt":"invented discovery not supplied"}',usage:null});
+    await session.send('Continue');
+    expect(participantHistory.save).toHaveBeenCalledTimes(1);
+    f.changeActor();
+    await expect(session.send('Continue')).rejects.toThrow('another participant');
+  });
+  it('does not confuse a failed history read with an empty record',async()=>{
+    const f=fixture();
+    await expect(createAgentXTextSession({...f.deps,participantHistory:{list:async()=>{throw new Error('history unavailable')},save:async()=>{}}})).rejects.toThrow('history unavailable');
+    expect(f.provider.respond).not.toHaveBeenCalled();
+  });
+});

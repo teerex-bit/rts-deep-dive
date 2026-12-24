@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { privatePilotPoolOptions } from '../data/private-pilot-tls';
 import { requireActor } from '../auth/require-actor';
+import { saiHistoryRepository } from '../data/history-repository';
 import { agentXCheckpointRepository } from '../data/agent-x-checkpoint-repository';
 import { createPrivatePilotBudgets } from './agent-x-private-budget';
 import { loadAgentXPilotSources } from '../ai/agent-x-vault-sources';
@@ -25,7 +26,7 @@ export async function privatePilotConfig(){
     pool??=new pg.Pool({...privatePilotPoolOptions(url.toString()),max:3,connectionTimeoutMillis:5000,idleTimeoutMillis:10000});
     const database=pool;
     const budgets=createPrivatePilotBudgets(database,{enabled:true,deployment:'preview',voiceProfile});
-    return {database,repository:agentXCheckpointRepository(database),model,maxOutputTokens,apiKey,email,trustedOrigin:origin.origin,...budgets,renderer:createPrivateRenderer(apiKey)};
+    return {database,participantHistory:saiHistoryRepository(database),repository:agentXCheckpointRepository(database),model,maxOutputTokens,apiKey,email,trustedOrigin:origin.origin,...budgets,renderer:createPrivateRenderer(apiKey)};
   }catch{console.warn('SAI config: invalid runtime fields');return null;}
 }
 export type PrivatePilotConfig=NonNullable<Awaited<ReturnType<typeof privatePilotConfig>>>;

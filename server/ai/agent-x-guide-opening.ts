@@ -1,9 +1,10 @@
 // Draft integration utility, intentionally not connected to a live provider.
 // This developer event marks an application action, not a participant quote.
+import { savedContextPrefix } from './agent-x-guide';
 type Turn={role:'developer'|'user'|'assistant';content:string};
 export type GuideRequest={model:string;store:false;max_output_tokens:number;input:Turn[]};
 export function appendAuthoredOpening(request:GuideRequest):GuideRequest {
- if(!request.input.length||request.input.some(t=>t.role!=='developer'))throw new Error('An opening requires an empty participant conversation.');
+ if(!request.input.length||request.input.some(t=>t.role!=='developer'&&!(t.role==='user'&&t.content.startsWith(savedContextPrefix+'\n'))))throw new Error('An opening requires an empty participant conversation.');
  return {...request,input:[...request.input,{role:'developer',content:'The participant has opened this private guided session. Begin the active authored session now using its supplied opening mode. Do not invent anything the participant has said, disclosed, believed, felt, or done. Before the first authored opening introduce yourself as SAI, a live AI guide thoroughly prepared in the fixed human-authored RTS curriculum; explicitly say you do not write or change that curriculum and invite the participant to speak up at any time, for example by saying Hold on or Pause. Then deliver the actual authored opening and guide naturally to its next conversational boundary. Keep guide notes and structural labels silent.'}]};
 }
 type ProviderResult = {kind:'success';text:string}|{kind:'unavailable'|'provider_error'|'incomplete'|'refusal'|'timeout'|'budget_blocked'|'accounting_error'|'context_limit'|'restart_required'|'authentication_required'};

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import pg from 'pg';
 
 export type HistoryJournal = Readonly<{ id: string; nodeId: string; entryKind: string; body: string; createdAt: string }>;
@@ -67,4 +68,42 @@ export function formationHistoryRepository({ pool }: Readonly<{ pool?: pg.Pool }
         records: recordMap.get(row.id) ?? [], artifacts: artifactMap.get(row.id) ?? [] }));
     } catch (error) { await client.query('rollback'); throw error; } finally { client.release(); }
   } };
+}
+
+export type SaiHistoryItem = Readonly<{ id: string; sessionKey: string; text: string }>;
+export interface SaiHistoryRepository {
+  list(actorId: string): Promise<readonly SaiHistoryItem[]>;
+  save(actorId: string, source: {sessionKey: string; scriptVersion: string}, text: string): Promise<void>;
+}
+function saiRecordId(input: string) {
+  const hash=createHash('sha256').update(input).digest('hex');
+  return hash.slice(0,8)+'-'+hash.slice(8,12)+'-4'+hash.slice(13,16)+'-8'+hash.slice(17,20)+'-'+hash.slice(20,32);
+}
+export function saiHistoryRepository(database: pg.Pool): SaiHistoryRepository {
+  async function owned<T>(actorId:string, action:(client:pg.PoolClient)=>Promise<T>):Promise<T>{
+    const client=await database.connect();
+    try{await client.query('begin');await authenticate(client,actorId);const result=await action(client);await client.query('commit');return result;}
+    catch(error){await client.query('rollback');throw error;}finally{client.release();}
+  }
+  return {
+    list(actorId){return owned(actorId,async client=>{
+      const result=await client.query(`select id,node_id,value_text from public.formation_records
+        where user_id=$1 and node_id like 'sai.%' and curriculum_version_id like 'sai-%'
+        and provenance in ('user_authored','user_confirmed_ai')
+        order by updated_at desc,id limit 24`,[actorId]);
+      return result.rows.map(row=>({id:String(row.id),sessionKey:String(row.node_id).slice(4),text:String(row.value_text).slice(0,1000)}));
+    });},
+    save(actorId,source,text){return owned(actorId,async client=>{
+      if(!text.trim()||text.length>1000||!/^[a-f0-9]{64}$/.test(source.scriptVersion)||!/^[a-z-]+$/.test(source.sessionKey))throw new Error('Invalid formation response');
+      const version='sai-'+source.scriptVersion,node='sai.'+source.sessionKey;
+      const key=JSON.stringify([actorId,version,node,text]);
+      const journalId=saiRecordId('journal:'+key), recordId=saiRecordId('record:'+key);
+      await client.query(`insert into public.journal_entries(id,user_id,curriculum_version_id,node_id,entry_kind,body)
+        values($1,$2,$3,$4,'added_insight',$5) on conflict(id) do nothing`,[journalId,actorId,version,node,text]);
+      await client.query(`insert into public.formation_records(id,user_id,curriculum_version_id,node_id,record_type,value_text,source_journal_entry_id,provenance)
+        values($1,$2,$3,$4,'observation',$5,$6,'user_authored') on conflict(id) do nothing`,[recordId,actorId,version,node,text,journalId]);
+      const saved=await client.query('select id from public.formation_records where id=$1 and user_id=$2 and value_text=$3',[recordId,actorId,text]);
+      if(saved.rowCount!==1)throw new Error('Formation response not confirmed');
+    });}
+  };
 }

@@ -1,16 +1,17 @@
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { requireActor } from '../auth/require-actor';
-import { buildAgentXGuideRequest, openAiAgentXGuideProvider, readGuideGovernance, type AgentXGuideProvider, type GuideResult } from '../ai/agent-x-guide';
+import { buildAgentXGuideRequest, extractSaiResponse, openAiAgentXGuideProvider, readGuideGovernance, type AgentXGuideProvider, type GuideResult } from '../ai/agent-x-guide';
 import { appendAuthoredOpening } from '../ai/agent-x-guide-opening';
 import { splitVoiceChunks } from './agent-x-voice-chunks';
 import { configuredAgentXRepository, openAgentXSession, type AgentXActorClient, type AgentXSessionRepository } from './agent-x-session-service';
 
+import type { SaiHistoryRepository } from '../data/history-repository';
 type BudgetReservation = { settle(result: { kind: GuideResult['kind']; usage: { inputTokens: number; outputTokens: number } | null }): Promise<void> };
 type PilotBudget = { reserve(input: { actorId: string; model: string; inputBytes: number; maxOutputTokens: number }): Promise<BudgetReservation | null> };
 type Dependencies = {
   repository?: AgentXSessionRepository; actorClient?: AgentXActorClient; sources?: string; governance?: string;
-  model: string; maxOutputTokens: number; budget: PilotBudget; provider?: AgentXGuideProvider;
+  model: string; maxOutputTokens: number; budget: PilotBudget; provider?: AgentXGuideProvider; participantHistory?: SaiHistoryRepository;
 };
 type GuideEvent = {kind:'opening';inputId:string}|{kind:'participant';inputId:string;transcript:string}|{kind:'resume';inputId:string};
 type VoiceCommit = {turnId:string;state:'complete'|'interrupted';deliveredText:string;undeliveredText:string};
@@ -25,6 +26,7 @@ export async function createAgentXTextSession(deps: Dependencies) {
   const opening = await openAgentXSession({ repository, actorClient: deps.actorClient, sources: deps.sources });
   if (opening.kind !== 'ready') return opening;
   const { actorId, source, mode, checkpoint } = opening;
+  if(deps.participantHistory)await deps.participantHistory.list(actorId);
   const key = { sessionKey: source.sessionKey, scriptVersion: source.scriptVersion };
   const provider = deps.provider ?? openAiAgentXGuideProvider();
   const history: { role: 'user' | 'assistant'; content: string }[] = [];
@@ -59,8 +61,10 @@ export async function createAgentXTextSession(deps: Dependencies) {
     const transcript=event.kind==='participant'?event.transcript:undefined;
     if (transcript!==undefined && (typeof transcript !== 'string' || !transcript.trim() || transcript.length > 12000)) throw new Error('Invalid participant message.');
     if (history.reduce((n, item) => n + item.content.length, (transcript?.length??0)+undeliveredVoiceText.length) > 100000) return { kind: 'context_limit' };
+    const savedContext=deps.participantHistory?await deps.participantHistory.list(actorId):undefined;
+    await verifyActive();
     const requestBase = buildAgentXGuideRequest({ source, mode, governance, model: deps.model, maxOutputTokens: deps.maxOutputTokens,
-      history, participantText:transcript, undeliveredVoiceText });
+      history, participantText:transcript, undeliveredVoiceText, savedContext });
     const request = event.kind==='opening'?appendAuthoredOpening(requestBase):requestBase;
     const reservation = await deps.budget.reserve({ actorId, model: request.model, inputBytes: Buffer.byteLength(JSON.stringify(request)), maxOutputTokens: request.max_output_tokens });
     if (!reservation) return { kind: 'budget_blocked' };
@@ -78,6 +82,15 @@ export async function createAgentXTextSession(deps: Dependencies) {
     try { await reservation.settle({ kind: result.kind, usage: result.kind === 'success' ? result.usage : null }); }
     catch { close(); return { kind: 'accounting_error' }; }
     await verifyActive();
+    if(result.kind==='success'&&deps.participantHistory){
+      const parsed=extractSaiResponse(result.text,transcript);
+      if(!parsed.spoken.trim())return {kind:'incomplete'};
+      if(parsed.excerpt){
+        try{await deps.participantHistory.save(actorId,source,parsed.excerpt);}catch{return {kind:'unavailable'};}
+      }
+      await verifyActive();
+      return {...result,text:parsed.spoken};
+    }
     return result;
   }
   function record(event:GuideEvent,delivered:string,undelivered:string) {
