@@ -3,8 +3,11 @@
 export const STONE_MODEL='gpt-live-1.1';
 export const STONE_VOICE='stone';
 export const STONE_STYLE='Speak as a warm, lively, expressive, engaging and naturally conversational eternal optimist. Conversational pace, natural varied inflection and short punctuation pauses; never theatrical, solemn, preachy, or excessively enthusiastic. Use your natural English voice. SAI is pronounced sigh.';
-export function stoneSession(){
-  return {type:'session.start',session:{model:STONE_MODEL,store:false,instructions:STONE_STYLE+' You are a speech renderer. Wait for the passage instruction. Speak only the exact supplied passage. Never add a greeting, explanation, question, or extra words. Then stay silent.',audio:{format:{type:'audio/pcm',rate:24000},output:{voice:STONE_VOICE}},delegation:{type:'client'}}};
+export const LIVE_GUIDE_VOICES=['gleam','vesper','stone','meridian','halo','willow'];
+export function configuredLiveGuideVoice(raw=process.env.RTS_AGENT_X_LIVE_VOICE){const voice=raw??'gleam';if(!LIVE_GUIDE_VOICES.includes(voice))throw Error('Unrecognized live guide voice');return voice;}
+export function stoneSession(voice=STONE_VOICE){
+  if(!LIVE_GUIDE_VOICES.includes(voice))throw Error('Unrecognized live guide voice');
+  return {type:'session.start',session:{model:STONE_MODEL,store:false,instructions:STONE_STYLE+' You are a speech renderer. Wait for the passage instruction. Speak only the exact supplied passage. Never add a greeting, explanation, question, or extra words. Then stay silent.',audio:{format:{type:'audio/pcm',rate:24000},output:{voice}},delegation:{type:'client'}}};
 }
 export function pcmWav(parts){
   const data=Buffer.concat(parts);
@@ -14,7 +17,7 @@ export function pcmWav(parts){
 // The Live API has no audio-done event. Capture until its transcript matches,
 // wait for a bounded quiet tail in the audio stream, then close. The independent transcription gate in
 // the renderer is authoritative for the actual captured WAV, not this match.
-export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=1500,setTimer=setTimeout,clearTimer=clearTimeout}){
+export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=1500,voice=STONE_VOICE,setTimer=setTimeout,clearTimer=clearTimeout}){
   if(typeof text!=='string'||!text.trim()||text.length>300) return Promise.reject(Error('Invalid text.'));
   return new Promise((resolve,reject)=>{
     let socket,deadline,tail,drain,silenceTimer,finished=false,closing=false,started=false,transcript='',total=0;
@@ -98,7 +101,7 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
         const why=closing?'close acknowledgment':!started?'session not started':!total?'no audio':!transcript?'no transcript':!match(text,transcript)?'transcript mismatch':'stream not quiet';
         finish(Error('Live speech timeout: '+why));
       },timeoutMs);
-      socket.on('open',()=>{if(!finished)try{socket.send(JSON.stringify(stoneSession()));}catch(e){finish(e);}});
+      socket.on('open',()=>{if(!finished)try{socket.send(JSON.stringify(stoneSession(voice)));}catch(e){finish(e);}});
       socket.on('message',event);socket.on('error',()=>finish(Error('Live socket failed')));socket.on('close',()=>finish(Error('Live socket closed')));
     }catch(e){finish(e);}
   });

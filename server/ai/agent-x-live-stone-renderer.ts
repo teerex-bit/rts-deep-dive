@@ -1,4 +1,4 @@
-import { captureStoneSpeech } from '../services/agent-x-live-stone.mjs';
+import { captureStoneSpeech, configuredLiveGuideVoice, STONE_VOICE } from '../services/agent-x-live-stone.mjs';
 import { diagnosticDeadline, diagnosticSpeechStarted } from '../services/stone-awaken-recording.mjs';
 import { connectLiveProvider } from '../services/agent-x-live-provider.mjs';
 import { sameSpokenWords } from './agent-x-private-renderer';
@@ -50,7 +50,7 @@ export function createLiveStoneRenderer(apiKey:string,fetcher:typeof fetch=fetch
       // is a capture-start signal, not a wording comparison. Wait longer for an
       // unverified quiet tail; keep all capture/close/byte and safety bounds.
       const diagnostic=diagnosticUntil>0&&diagnosticDeadline()===diagnosticUntil;
-      const wav=await captureStoneSpeech(text,{connect:()=>connectLiveProvider(apiKey),match:diagnostic?diagnosticSpeechStarted:sameSpokenWords,...(diagnostic?{tailMs:3000,timeoutMs:50000}:{})});
+      const wav=await captureStoneSpeech(text,{voice:diagnostic?STONE_VOICE:configuredLiveGuideVoice(),connect:()=>connectLiveProvider(apiKey),match:diagnostic?diagnosticSpeechStarted:sameSpokenWords,...(diagnostic?{tailMs:3000,timeoutMs:50000}:{})});
       stage='verification_prepare';
       const bytes=new Uint8Array(wav);
       if(diagnostic){

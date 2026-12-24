@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {captureStoneSpeech,stoneSession,pcmWav} from '../../server/services/agent-x-live-stone.mjs';
+import {captureStoneSpeech,stoneSession,pcmWav,configuredLiveGuideVoice} from '../../server/services/agent-x-live-stone.mjs';
 const match=(a,b)=>a.trim()===b.trim();
 class MockSocket extends EventEmitter{
   sent=[];terminate(){this.terminated=true;}
@@ -191,3 +191,5 @@ test('recording diagnostic accepts captured audio with unequal captions but stil
  s.emit('open');s.message({type:'session.started'});s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1,2,3]).toString('base64')});s.message({type:'session.output_transcript.delta',delta:'Different words'});
  assert.deepEqual([...(await out).subarray(44)],[0,1,2,3]);assert.ok(s.terminated);
 });
+
+test('private guide voice can be selected independently of model and recording baseline',()=>{assert.equal(configuredLiveGuideVoice('gleam'),'gleam');assert.equal(configuredLiveGuideVoice('vesper'),'vesper');assert.throws(()=>configuredLiveGuideVoice('unknown'));assert.equal(stoneSession('gleam').session.audio.output.voice,'gleam');assert.equal(stoneSession('gleam').session.model,'gpt-live-1.1');assert.equal(stoneSession().session.audio.output.voice,'stone');});

@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import { privatePilotConfig, privatePilotReady, verifiedPrivateActor } from '../../../server/services/agent-x-private-config';
+import { configuredLiveGuideVoice } from '../../../server/services/agent-x-live-stone.mjs';
 import { PrivateVoicePilot } from '../../../components/agent-x/PrivateVoicePilot';
 export const dynamic='force-dynamic';
 export default async function SaiStonePage(){
@@ -10,6 +11,6 @@ export default async function SaiStonePage(){
   if(!await verifiedPrivateActor(config))return <main><h1>SAI–RTS Formation Guide</h1><p>Sign in with your confirmed private account.</p><Link href="/sign-in?next=/sai/stone">Sign in</Link></main>;
   const until=Number(process.env.RTS_AGENT_X_STONE_DIAGNOSTIC_UNTIL??0);
   const diagnostic=Number.isFinite(until)&&until>Date.now()&&until-Date.now()<=3_600_000;
-  return <main><p>Private voice comparison: GPT-Live 1.1 · Stone · Eternal Optimist. Uses the regular guide and {diagnostic?'diagnostic, independently unverified passage playback':'verified passage playback'}; hands-free microphone interruption is an experimental private candidate, with turn-based fallback.</p><PrivateVoicePilot stone diagnosticUntil={diagnostic?until:0}/></main>;
+  return <main><p>Private voice comparison: GPT-Live 1.1 · {diagnostic?'Stone':configuredLiveGuideVoice()} · Eternal Optimist. Uses the regular guide and {diagnostic?'diagnostic, independently unverified passage playback':'verified passage playback'}; hands-free microphone interruption is an experimental private candidate, with turn-based fallback.</p><PrivateVoicePilot stone diagnosticUntil={diagnostic?until:0}/></main>;
 }
 
