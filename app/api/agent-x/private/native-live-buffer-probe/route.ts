@@ -6,7 +6,7 @@ import {requireActor} from '../../../../../server/auth/require-actor';
 import {loadAgentXPilotSources} from '../../../../../server/ai/agent-x-vault-sources';
 import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-approved-source';
 import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
-import {splitVoiceChunks} from '../../../../../server/services/agent-x-voice-chunks';
+import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
 import {nativeLiveConfig,nativeLiveAnswer,nativeLiveOffer} from '../../../../../server/services/agent-x-native-live.mjs';
 import {nativeLiveSidebandTransport} from '../../../../../server/ai/agent-x-native-live-sideband.mjs';
 import {appendNativeLiveBuffer} from '../../../../../server/ai/agent-x-native-live-buffer.mjs';
@@ -18,13 +18,13 @@ const BRANCH='work/sai-buffer-probe-20261224';
 const route='/api/agent-x/private/native-live-buffer-probe';
 const respond=(body:object,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store'}});
 const secret=(config:PrivatePilotConfig,lane:string)=>createHmac('sha256',config.apiKey).update('rts-sai-probe:'+lane).digest('hex');
-async function readChunks(config:PrivatePilotConfig){
+async function readAwaken(config:PrivatePilotConfig){
  const snapshots=await loadAgentXPilotSources(config.database);
  const source=resolveApprovedAgentXSession('awaken',snapshots.sources);
- const authored=blocks(source.paragraphs);
- const chunks=authored.flatMap((block:string[])=>splitVoiceChunks(block.join('\n\n'))).map((x:string)=>x.trim()).filter(Boolean);
- if(chunks.length<7||chunks.some((x:string)=>x.length>1000))throw Error('Approved probe chunks unavailable');
- return chunks;
+ const authored=blocks(source.paragraphs); // Validate all existing approved interaction boundaries.
+ const first=authored[0][0];
+ if(!first)throw Error('Approved Awaken unavailable');
+ return {first,commands:awakenPrefill(source.paragraphs)};
 }
 async function closeSession(config:PrivatePilotConfig,id:string){
  await new Promise<void>((resolve,reject)=>{
@@ -66,14 +66,14 @@ export async function POST(req:Request){
  if(!actor)return respond({kind:'authentication_required'},401);
  const user=await requireActor();
  if(user.id!==actor||user.email?.trim().toLowerCase()!==config.email)return respond({kind:'authentication_required'},401);
- if(b?.action==='checkin'){
+ if(b?.action==='prefill'){
   const claim=readProbeClaim(b.token,secret(config,'client'));
-  if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS||!Number.isInteger(b.index)||b.index<1||b.index>6)return respond({kind:'forbidden'},403);
+  if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
   try{
-   const chunks=await readChunks(config);
-   await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:b.automated===true?'session.instructions.append':'session.thinking.append',delegation_id:null,content:b.automated===true?'Technical operator test: read this exact approved Awaken passage aloud now, then pause. Do not add words, omit words, or invent a participant response: '+chunks[b.index]:'Approved Awaken source buffer passage '+(b.index+1)+' (use in order, only when appropriate; do not advance if interrupted): '+chunks[b.index]}]});
-   console.info('SAI_BUFFER_PROBE_CHECKIN',b.index,Math.round((Date.now()-claim.startedAt)/1000));
-   return respond({kind:'acknowledged',index:b.index});
+   const source=await readAwaken(config);
+   const result=await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:source.commands,timeoutMs:20000});
+   console.info('SAI_AWAKEN_PREFILL',result.acknowledged,Math.round((Date.now()-claim.startedAt)/1000));
+   return respond({kind:'acknowledged',count:result.acknowledged});
   }catch{return respond({kind:'lookup_unconfirmed'},503)}
  }
  if(b?.action==='close'){
@@ -82,17 +82,17 @@ export async function POST(req:Request){
   try{await closeSession(config,claim.sessionId);return respond({kind:'closed'})}catch{return respond({kind:'close_unconfirmed'},503)}
  }
  if(b?.action!=='start')return respond({kind:'invalid_input'},400);
- let sdp:string,chunks:string[];
- try{sdp=nativeLiveOffer(b.sdp);chunks=await readChunks(config)}catch{return respond({kind:'source_unavailable'},503)}
+ let sdp:string,source:Awaited<ReturnType<typeof readAwaken>>;
+ try{sdp=nativeLiveOffer(b.sdp);source=await readAwaken(config)}catch{return respond({kind:'source_unavailable'},503)}
  const reservation=randomUUID();
- const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+500000 where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=500000 returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',500000 from claimed returning id",[reservation]);
+ const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+1750000 where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=1750000 returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',1750000 from claimed returning id",[reservation]);
  if(q.rowCount!==1)return respond({kind:'budget_blocked'},403);
  let dispatch=false;
  try{
   if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
-  const payload=nativeLiveConfig({sdp,approvedExcerpt:chunks[0].slice(0,500)});
-  payload.session.instructions='You are SAI, pronounced sigh, the live RTS formation guide. This is a private technical continuity test of Awaken. Speak warmly and naturally. Use only supplied approved passages. You may answer a question using the supplied text; never invent missing RTS material, advance a checkpoint or claim completion. Other approved passages may arrive as quiet context. Read only in order and when requested, do not skip or repeat teaching. First approved Awaken passage: '+JSON.stringify(chunks[0]);
-  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:b.automated===true?'This is an automated technical connection test with silent input. Greet briefly, read the first approved Awaken passage aloud once, then wait for the next passage. Do not invent a participant response.':'Greet the participant and ask whether they would like to begin Awaken. Wait for their answer.'}]}];
+  const payload=nativeLiveConfig({sdp,approvedExcerpt:source.first.slice(0,500)});
+  payload.session.instructions='You are SAI, pronounced sigh, the live RTS formation guide. This is a private spoken test of Awaken with a real participant. Speak warmly and naturally. Wait for the complete approved Awaken source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once ready, wait for the participant to ask to begin. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
+  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:'Greet the participant briefly and say you are preparing Awaken, then listen. Do not start teaching before the protected source is ready.'}]}];
   dispatch=true;
   const r=await fetch('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
   if(r.status!==201)throw Error('provider start failed');

@@ -12,6 +12,7 @@ export function privateStoneDestination(env: NodeJS.ProcessEnv = process.env) {
 export function privatePilotReturnDestination(candidate:string|null, origin:string, env:NodeJS.ProcessEnv=process.env) {
   const fallback=privateStoneDestination(env);
   if (!fallback) return null;
+  if (candidate === '/sai/native-live-buffer-probe' && env.VERCEL_GIT_COMMIT_REF === 'work/sai-buffer-probe-20261224' && env.RTS_AGENT_X_NATIVE_LIVE_ENABLED === '1' && origin === env.RTS_AGENT_X_PRIVATE_ORIGIN) return candidate;
   if (candidate === '/sai/native-live' && env.RTS_AGENT_X_NATIVE_LIVE_ENABLED === '1' && origin === env.RTS_AGENT_X_PRIVATE_ORIGIN) return candidate;
   if (candidate === '/sai' || candidate === '/sai/live' || candidate === '/sai/stone') return candidate;
   return fallback;

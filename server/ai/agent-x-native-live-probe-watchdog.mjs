@@ -1,8 +1,8 @@
-// Isolated six-minute operator probe only. Short-lived server continuation
+// Isolated full Awaken operator probe only. Short-lived server continuation
 // claims are HMAC-authenticated; no client can change the session or deadline.
 import {createHmac,timingSafeEqual} from 'node:crypto';
-export const PROBE_DURATION_MS=360000;
-export const PROBE_GUARD_MS=390000;
+export const PROBE_DURATION_MS=1800000;
+export const PROBE_GUARD_MS=1830000;
 export const PROBE_STEP_MS=120000;
 const validId=s=>typeof s==='string'&&/^live_[A-Za-z0-9_-]{1,250}$/.test(s);
 export function makeProbeClaim({sessionId,actorId,startedAt,deadline},secret){

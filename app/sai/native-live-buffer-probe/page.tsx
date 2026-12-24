@@ -9,5 +9,5 @@ export default async function Page(){
  const config=await privatePilotConfig();if(!config)notFound();
  const actor=await verifiedPrivateActor(config);if(!actor)return <main><Link href={config.trustedOrigin+'/sign-in?next=/sai/native-live-buffer-probe'}>Sign in to the private test</Link></main>;
  const user=await requireActor();if(user.id!==actor||user.email?.trim().toLowerCase()!==config.email)notFound();
- return <main><h1>SAI — six-minute buffer test</h1><p>Private technical test of the same live connection and approved Awaken text. Starting records both microphone and SAI audio locally in this browser. Download the audio and transcript before leaving. No participant progress is changed.</p><BufferProbe trustedOrigin={config.trustedOrigin}/></main>;
+ return <main><h1>SAI — full Awaken live test</h1><p>Private live test of the complete approved Awaken lesson. You are the participant; SAI is the guide. Starting records both microphone and SAI audio locally in this browser. Download the audio and transcript before leaving. No participant progress is changed.</p><BufferProbe trustedOrigin={config.trustedOrigin}/></main>;
 }

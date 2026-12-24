@@ -14,7 +14,7 @@ test('each successful guard request runs for two minutes or less, then the deadl
  let now=10000,steps=[],close=0,next=0;
  const deps={now:()=>now,wait:async ms=>{steps.push(ms);now+=ms},continueGuard:async()=>{next++;return true},close:async id=>{assert.equal(id,claim.sessionId);close++}};
  while(now<claim.deadline)await runProbeGuard(claim,deps);
- assert.deepEqual(steps,[120000,120000,120000,30000]);assert.equal(next,3);assert.equal(close,1);
+ assert.deepEqual(steps,[...Array(15).fill(120000),30000]);assert.equal(next,15);assert.equal(close,1);
 });
 test('a failed continuation closes early rather than running unbounded',async()=>{
  let now=10000,closed=0;

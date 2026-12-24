@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import {openNativeLive,nativeLiveMediaCounters} from '../../../server/services/agent-x-native-live-client.mjs';
 type Handle={close:()=>void;readonly ready:boolean};
 const endpoint='/api/agent-x/private/native-live-buffer-probe';
-const checkpoints=[60,120,180,240,300,350];
+const MAX_SECONDS=1800;
 export function BufferProbe({trustedOrigin}:{trustedOrigin:string}){
  const audio=useRef<HTMLAudioElement>(null),handle=useRef<Handle|null>(null),peer=useRef<RTCPeerConnection|null>(null),mic=useRef<MediaStream|null>(null),ctx=useRef<AudioContext|null>(null),rec=useRef<MediaRecorder|null>(null);
  const token=useRef(''),startTime=useRef(0),timer=useRef<number|null>(null),parts=useRef<Blob[]>([]),entries=useRef<{seconds:number;kind:string;detail:unknown}[]>([]),remote=useRef(false),closed=useRef(false),closing=useRef(false),mounted=useRef(true);
@@ -23,36 +23,42 @@ export function BufferProbe({trustedOrigin}:{trustedOrigin:string}){
  }
  function end(){if(closing.current||closed.current)return;closing.current=true;handle.current?.close();setStatus('Closing live session…');}
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;stopTimer();handle.current?.close();if(rec.current?.state==='recording')rec.current.stop();mic.current?.getTracks().forEach(t=>t.stop());void ctx.current?.close().catch(()=>{});}},[]);
- async function start(automated=false){
+ async function start(){
   if(busy||!audio.current||window.location.origin!==trustedOrigin)return;
-  setBusy(true);setStatus(automated?'Preparing silent test input':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);
+  setBusy(true);setStatus('Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);
   parts.current=[];entries.current=[];remote.current=false;closed.current=false;closing.current=false;startTime.current=0;token.current='';
   let sent=0;let target:MediaStreamAudioDestinationNode|undefined;let stage='audio context';
   try{
    ctx.current=new AudioContext();await ctx.current.resume();target=ctx.current.createMediaStreamDestination();
-   stage=automated?'silent test input':'microphone access';
-   mic.current=automated?ctx.current.createMediaStreamDestination().stream:await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
+   stage='microphone access';
+   mic.current=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
    ctx.current.createMediaStreamSource(mic.current).connect(target);
-   log('input',automated?'Silent operator input — no human microphone':'Microphone');stage='recording setup';
+   log('input','Microphone');stage='recording setup';
    const mime=MediaRecorder.isTypeSupported('audio/webm;codecs=opus')?'audio/webm;codecs=opus':'audio/webm';
    rec.current=new MediaRecorder(target.stream,{mimeType:mime});rec.current.ondataavailable=e=>{if(e.data.size)parts.current.push(e.data)};
    rec.current.onstop=()=>{if(mounted.current&&parts.current.length)setRecording(URL.createObjectURL(new Blob(parts.current,{type:mime})))};
    rec.current.start(1000);
    stage='peer connection';peer.current=new RTCPeerConnection();
-   const h=await openNativeLive({peer:peer.current,stream:mic.current,audio:audio.current,deadlineMs:380000,
-    exchange:async sdp=>{const response=await request('start',{sdp,automated});token.current=response.token;return response},
+   const h=await openNativeLive({peer:peer.current,stream:mic.current,audio:audio.current,deadlineMs:1820000,
+    exchange:async sdp=>{const response=await request('start',{sdp});token.current=response.token;return response},
     onStage:s=>{stage=s;setStatus(s+'…')},
     onMedia:s=>{log('media',s);if(!remote.current&&audio.current?.srcObject instanceof MediaStream&&ctx.current&&target){ctx.current.createMediaStreamSource(audio.current.srcObject).connect(target);remote.current=true;log('recording','remote and microphone tracks connected')}},
     onEvent:e=>{
      if(e.type==='session.started'){
-      startTime.current=performance.now();setReady(true);setStatus('Connected — technical test in progress');log('session','provider confirmed started');
+      startTime.current=performance.now();setReady(true);setStatus('Connected — loading approved Awaken');log('session','provider confirmed started');
+      void (async()=>{try{
+       const response=await request('prefill',{token:token.current});
+       if(closed.current||closing.current)return;
+       log('buffer',{kind:'complete Awaken preloaded',acknowledged:response.count});
+       setStatus('Ready — ask SAI to begin Awaken');
+      }catch{if(!closed.current&&!closing.current){log('buffer','Prefill failed; no full Awaken claim');end()}}})();
       timer.current=window.setInterval(()=>{
        if(closed.current||closing.current)return;
        const seconds=at();setElapsed(seconds);
-       if(seconds>=360){log('checkpoint','six minutes reached; closing');end();return}
-       if(sent<checkpoints.length&&seconds>=checkpoints[sent]){
-        const index=++sent;
-        void (async()=>{try{const stats=peer.current?nativeLiveMediaCounters(await peer.current.getStats()):null;log('checkpoint',{seconds,connection:peer.current?.connectionState,stats});await request('checkin',{token:token.current,index,automated});log('buffer','acknowledged '+index)}catch{log('buffer','check-in failed '+index);end()}})();
+       if(seconds>=MAX_SECONDS){log('checkpoint','30-minute protective limit reached; closing');end();return}
+       if(seconds>= (sent+1)*60){
+        sent++;
+        void (async()=>{try{const stats=peer.current?nativeLiveMediaCounters(await peer.current.getStats()):null;log('checkpoint',{seconds,connection:peer.current?.connectionState,stats})}catch{log('checkpoint','media counters unavailable')}})();
        }
       },1000);
      }else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta')entries.current.push({seconds:at(),kind:e.type,detail:e.delta});
@@ -62,5 +68,5 @@ export function BufferProbe({trustedOrigin}:{trustedOrigin:string}){
    if(closed.current){h.close();return}handle.current=h;
   }catch(e){const name=e instanceof Error?e.name:'Error';const safe=/^[A-Za-z]+Error$/.test(name)?name:'Error';finish('Test could not start: '+stage+' ('+safe+'); no live success claimed')}
  }
- return <section><p role="status">{status} · {Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</p><button onClick={()=>void start(true)} disabled={busy}>Start automated six-minute test (no microphone)</button>{' '}<button onClick={()=>void start(false)} disabled={busy}>Start spoken six-minute live test and recording</button>{' '}<button onClick={end} disabled={!ready}>End test</button><audio ref={audio} autoPlay controls/><p>Ask SAI to begin Awaken. The test will request approved source passages during the same voice session.</p><ul>{logs.map((l,i)=><li key={i}>{l}</li>)}</ul>{recording&&<p><a href={recording} download="SAI-buffer-probe.webm">Save test audio</a></p>}{transcript&&<p><a href={transcript} download="SAI-buffer-probe.json">Save transcript and checkpoints</a></p>}</section>
+ return <section><p role="status">{status} · {Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</p><button onClick={()=>void start()} disabled={busy||!!recording||!!transcript}>Start full Awaken live test and recording</button>{' '}<button onClick={end} disabled={!ready}>End test</button><audio ref={audio} autoPlay controls/><p>Wait until Ready appears, then ask SAI to begin Awaken. You may interrupt naturally. At the end, press End test; save both files before closing this page. The 30-minute protective limit remains for this private test.</p><ul>{logs.map((l,i)=><li key={i}>{l}</li>)}</ul>{recording&&<p><a href={recording} download="SAI-full-awaken.webm">Save test audio</a></p>}{transcript&&<p><a href={transcript} download="SAI-full-awaken.json">Save transcript and checkpoints</a></p>}</section>
 }
