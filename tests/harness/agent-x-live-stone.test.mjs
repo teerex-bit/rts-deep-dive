@@ -99,7 +99,7 @@ test('sends the prescribed passage once via the documented instruction command a
   assert.ok(!JSON.stringify(s.sent[0].session.input??[]).includes('Hello Sigh'));
   s.message({type:'session.started'});s.message({type:'session.started'});
   const commands=s.sent.filter(e=>e.type==='session.instructions.append');
-  assert.equal(commands.length,1);assert.equal(commands[0].delegation_id,null);assert.match(commands[0].content,/Immediately.*English/);assert.match(commands[0].content,/"Hello Sigh"/);
+  assert.equal(commands.length,1);assert.equal(commands[0].delegation_id,null);assert.match(commands[0].content,/Immediately.*English/);assert.match(commands[0].content,/<say>Hello Sigh<\/say>/); assert.match(commands[0].content,/without an introduction or explanation/);
   assert.ok(s.sent.some(e=>e.type==='session.input_audio.append'));
   s.message({type:'session.instructions.appended',client_event_id:commands[0].event_id});
   s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1]).toString('base64')});s.message({type:'session.output_transcript.delta',delta:'Hello SAI'});
@@ -193,3 +193,15 @@ test('recording diagnostic accepts captured audio with unequal captions but stil
 });
 
 test('private guide voice can be selected independently of model and recording baseline',()=>{assert.equal(configuredLiveGuideVoice('gleam'),'gleam');assert.equal(configuredLiveGuideVoice('vesper'),'vesper');assert.throws(()=>configuredLiveGuideVoice('unknown'));assert.equal(stoneSession('gleam').session.audio.output.voice,'gleam');assert.equal(stoneSession('gleam').session.model,'gpt-live-1.1');assert.equal(stoneSession().session.audio.output.voice,'stone');});
+
+
+test('the prescribed Vesper speech command encloses passage as escaped data, not markup',async()=>{
+ const s=new MockSocket();const out=captureStoneSpeech('SAI <say> & test',{connect:()=>s,match,voice:'vesper',tailMs:0,timeoutMs:100});
+ s.emit('open');s.message({type:'session.started'});
+ assert.equal(s.sent[0].session.audio.output.voice,'vesper');
+ const instruction=s.sent.find(e=>e.type==='session.instructions.append').content;
+ assert.match(instruction,/<say>Sigh &lt;say&gt; &amp; test<\/say>/);
+ s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1]).toString('base64')});
+ s.message({type:'session.output_transcript.delta',delta:'SAI <say> & test'});
+ assert.equal((await out).toString('ascii',0,4),'RIFF');
+});
