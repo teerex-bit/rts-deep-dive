@@ -21,7 +21,7 @@ async function transcribe(audio:Blob,signal:AbortSignal){
   if(typeof body.text!=='string')throw new Error('Speech input unavailable');
   return body.text;
 }
-export function PrivateVoicePilot({stone=false,diagnosticUntil=0}:{stone?:boolean;diagnosticUntil?:number}={}){
+export function PrivateVoicePilot({stone=false,diagnosticUntil=0,returning=false}:{stone?:boolean;diagnosticUntil?:number;returning?:boolean}={}){
   const [pending,setPending]=useState(false);
   const [error,setError]=useState(false);
   async function signOut(){
@@ -32,6 +32,7 @@ export function PrivateVoicePilot({stone=false,diagnosticUntil=0}:{stone?:boolea
       window.location.replace('/sign-in');
     }catch{setError(true);setPending(false);}
   }
-  return <><div><button type="button" disabled={pending} onClick={signOut}>{pending?'Signing out…':'Sign out'}</button>{error&&<p role="alert">Unable to sign out. Please try again.</p>}</div><AgentXVoiceScreen diagnosticUntil={stone?diagnosticUntil:0} makeSocket={stone?options=>createPrivateVoiceSocket({...options,candidate:'stone'}):undefined} makeMicrophone={()=>createPrivateMicrophone({maxDurationMs:15000})} transcribe={transcribe} handsFree={stone}/></>;}
+  return <><div><button type="button" disabled={pending} onClick={signOut}>{pending?'Signing out…':'Sign out'}</button>{error&&<p role="alert">Unable to sign out. Please try again.</p>}</div><AgentXVoiceScreen returning={returning} diagnosticUntil={stone?diagnosticUntil:0} makeSocket={stone?options=>createPrivateVoiceSocket({...options,candidate:'stone'}):undefined} makeMicrophone={()=>createPrivateMicrophone({maxDurationMs:15000})} transcribe={transcribe} handsFree={stone}/></>;}
+
 
 

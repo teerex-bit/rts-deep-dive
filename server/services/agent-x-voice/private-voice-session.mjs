@@ -1,4 +1,5 @@
 import { createVoiceDelivery } from './voice-delivery.mjs';
+import { pcmWav } from '../agent-x-live-stone.mjs';
 
 const unavailable = () => ({ kind: 'unavailable' });
 const result = kind => ({ kind });
@@ -7,6 +8,31 @@ const result = kind => ({ kind });
 const command = text => text.trim().toLowerCase().replace(/[.!?]+$/, '').trim();
 const stopCommands = new Set(['hold on','pause']);
 const resumeCommands = new Set(['resume','continue','keep going']);
+
+// Split a previously failed exact passage, never rewrite it. Prefer a
+// sentence boundary near the centre; otherwise use the nearest whitespace.
+function splitRetry(text) {
+  if(text.trim().length<48)return null;
+  const center=text.length/2;
+  const points=[...text.matchAll(/\s+/g)].map(m=>m.index+m[0].length).filter(i=>i>=text.length*.30&&i<=text.length*.70&&text.slice(0,i).trim()&&text.slice(i).trim());
+  const sentence=points.filter(i=>/[.!?]["'”’]?\s*$/.test(text.slice(0,i)));
+  const cut=(sentence.length?sentence:points).sort((a,b)=>Math.abs(a-center)-Math.abs(b-center))[0];
+  return cut?[text.slice(0,cut),text.slice(cut)]:null;
+}
+// Only join the exact PCM16 mono 24kHz WAV format returned by the live
+// renderer. Each fragment must have independently passed word verification.
+function joinVerifiedWavs(parts) {
+  const pcm=parts.map(bytes=>{
+    const b=Buffer.from(bytes);
+    if(b.length<46||b.toString('ascii',0,4)!=='RIFF'||b.readUInt32LE(4)!==b.length-8||
+       b.toString('ascii',8,16)!=='WAVEfmt '||b.readUInt32LE(16)!==16||b.readUInt16LE(20)!==1||
+       b.readUInt16LE(22)!==1||b.readUInt32LE(24)!==24000||b.readUInt32LE(28)!==48000||
+       b.readUInt16LE(32)!==2||b.readUInt16LE(34)!==16||b.toString('ascii',36,40)!=='data'||
+       b.readUInt32LE(40)!==b.length-44||(b.length-44)%2)throw Error('Invalid verified WAV');
+    return b.subarray(44);
+  });
+  return pcmWav(pcm);
+}
 
 /**
  * Isolated server-side contract for one existing authenticated pilot handle.
@@ -101,29 +127,56 @@ export async function openPrivateVoiceSession(input, deps) {
         if (cached) return {...cached, bytes: cached.bytes.slice()};
         rendering = true;
         try {
-        let rendered;
-        // At most one retry for a renderer-declared word/caption mismatch.
-        // Every attempt must obtain its own existing budget reservation and
-        // settle it before another attempt. A pause or actor change stops retry.
-        for (let attempt=0;attempt<2;attempt++) {
-          const reservation = await deps.budget.reserve(identity,{turnId,index,inputCharacters:next.text.length});
-          if (!reservation) return result('budget_blocked');
-          const allowed = await valid();
-          if (!allowed || interrupted || current?.getResult().state !== 'playing') {
-            try { await reservation.settle({kind:'not_dispatched',usage:null}); }
-            catch { wipe(); return result('accounting_error'); }
-            if (!allowed) { wipe(); return result('authentication_required'); }
-            await flush(); return result('interrupted');
+        const attempt=async text=>{
+          const reservation=await deps.budget.reserve(identity,{turnId,index,inputCharacters:text.length});
+          if(!reservation)return {control:result('budget_blocked')};
+          const allowed=await valid();
+          if(!allowed||interrupted||current?.getResult().state!=='playing'){
+            try{await reservation.settle({kind:'not_dispatched',usage:null});}
+            catch{wipe();return {control:result('accounting_error')};}
+            if(!allowed){wipe();return {control:result('authentication_required')};}
+            await flush();return {control:result('interrupted')};
           }
-          try { rendered = await deps.renderer.render(next.text); }
-          catch { rendered = {kind:'provider_error',usage:null}; }
-          try { await reservation.settle({kind:rendered.kind,usage:rendered.usage??null}); }
-          catch { wipe(); return result('accounting_error'); }
-          if (!await valid()) { wipe(); return result('authentication_required'); }
-          if (interrupted || current?.getResult().state !== 'playing') {
-            await flush(); return result('interrupted');
+          let rendered;
+          try{rendered=await deps.renderer.render(text);}
+          catch{rendered={kind:'provider_error',usage:null};}
+          try{await reservation.settle({kind:rendered.kind,usage:rendered.usage??null});}
+          catch{wipe();return {control:result('accounting_error')};}
+          if(!await valid()){wipe();return {control:result('authentication_required')};}
+          if(interrupted||current?.getResult().state!=='playing'){
+            await flush();return {control:result('interrupted')};
           }
-          if (rendered.kind!=='provider_error'||rendered.retryable!==true)break;
+          return {rendered};
+        };
+        let first=await attempt(next.text);
+        if(first.control)return first.control;
+        let rendered=first.rendered;
+        if(rendered.kind==='provider_error'&&rendered.retryable===true){
+          // Actual independent word mismatch on the regular live WAV path:
+          // shorter exact fragments can be easier to speak faithfully. Each
+          // fragment is separately reserved, settled and independently verified.
+          // No partial clip is released, and no recursive retries are allowed.
+          const fragments=rendered.splitWavRetry===true?splitRetry(next.text):null;
+          if(fragments){
+            const wavs=[];
+            for(const fragment of fragments){
+              const outcome=await attempt(fragment);
+              if(outcome.control)return outcome.control;
+              const part=outcome.rendered;
+              if(part.kind!=='success'||part.verified!==true||part.diagnostic===true||
+                 part.transcript!==fragment||!(part.bytes instanceof Uint8Array)||!part.bytes.length||
+                 part.bytes.length>(deps.maxClipBytes??2_000_000))break;
+              wavs.push(part.bytes);
+            }
+            if(wavs.length===fragments.length){
+              try{rendered={kind:'success',verified:true,transcript:next.text,bytes:joinVerifiedWavs(wavs)};}
+              catch{rendered={kind:'provider_error'};}
+            }
+          }else{
+            const second=await attempt(next.text);
+            if(second.control)return second.control;
+            rendered=second.rendered;
+          }
         }
         // Default: independent actual-audio verification is mandatory. A private,
         // server-configured diagnostic window permits only explicitly marked captured audio.
@@ -192,3 +245,4 @@ export async function openPrivateVoiceSession(input, deps) {
   };
   return session;
 }
+

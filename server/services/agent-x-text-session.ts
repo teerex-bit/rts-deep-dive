@@ -65,7 +65,7 @@ export async function createAgentXTextSession(deps: Dependencies) {
     await verifyActive();
     const requestBase = buildAgentXGuideRequest({ source, mode, governance, model: deps.model, maxOutputTokens: deps.maxOutputTokens,
       history, participantText:transcript, undeliveredVoiceText, savedContext });
-    const request = event.kind==='opening'?appendAuthoredOpening(requestBase):requestBase;
+    const request = event.kind==='opening'?appendAuthoredOpening(requestBase,mode):requestBase;
     const reservation = await deps.budget.reserve({ actorId, model: request.model, inputBytes: Buffer.byteLength(JSON.stringify(request)), maxOutputTokens: request.max_output_tokens });
     if (!reservation) return { kind: 'budget_blocked' };
     // Reservation can block on a concurrent worker. Revalidate the actor and
@@ -89,8 +89,9 @@ export async function createAgentXTextSession(deps: Dependencies) {
         try{await deps.participantHistory.save(actorId,source,parsed.excerpt);}catch{return {kind:'unavailable'};}
       }
       await verifyActive();
-      return {...result,text:parsed.spoken};
+      return {...result,text:event.kind==='opening'&&mode==='welcome-back-and-restart'?'Welcome back.\n\n'+parsed.spoken:parsed.spoken};
     }
+    if(result.kind==='success'&&event.kind==='opening'&&mode==='welcome-back-and-restart'&&result.text.trim())return {...result,text:'Welcome back.\n\n'+result.text};
     return result;
   }
   function record(event:GuideEvent,delivered:string,undelivered:string) {
@@ -208,3 +209,4 @@ export async function createAgentXTextSession(deps: Dependencies) {
     close,
   };
 }
+

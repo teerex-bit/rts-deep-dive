@@ -26,7 +26,7 @@ describe('Vesper quiet capture is not playback authorization',()=>{
  it('refuses actual missing or substituted words, marking only wording failures for a reserved replay',async()=>{
   configure();const wav=pcmWav([Uint8Array.from([0,1,2,3])]);vi.mocked(captureStoneSpeech).mockResolvedValueOnce(wav);
   const fetcher=vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({text:'I write the curriculum.'}));
-  expect(await createLiveStoneRenderer('test-key',fetcher).render('I do not write the curriculum.')).toEqual({kind:'provider_error',retryable:true});
+  expect(await createLiveStoneRenderer('test-key',fetcher).render('I do not write the curriculum.')).toEqual({kind:'provider_error',retryable:true,splitWavRetry:true});
  });
  it('marks capture mismatch retryable but not an arbitrary failed socket',async()=>{
   configure();const fetcher=vi.fn<typeof fetch>();
@@ -38,3 +38,4 @@ describe('Vesper quiet capture is not playback authorization',()=>{
   expect(fetcher).not.toHaveBeenCalled();
  });
 });
+

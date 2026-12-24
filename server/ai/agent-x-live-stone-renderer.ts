@@ -40,7 +40,7 @@ const failure=(stage:string,status?:number)=>{
   console.warn('SAI Stone voice render failed:',stage,status??'');
   // Only wording failures can merit a separately reserved replay. Network,
   // provider rejection, safety and accounting failures are not retried here.
-  return {kind:'provider_error' as const,retryable:['live_capture_timeout_mismatch','live_capture_transcript_mismatch','verification_word_mismatch'].includes(stage)};
+  return {kind:'provider_error' as const,retryable:['live_capture_timeout_mismatch','live_capture_transcript_mismatch','verification_word_mismatch'].includes(stage),...(stage==='verification_word_mismatch'?{splitWavRetry:true}:{})};
 };
 export function createLiveStoneRenderer(apiKey:string,fetcher:typeof fetch=fetch):VoiceDependencies['renderer']{
   const diagnosticUntil=diagnosticDeadline();
@@ -76,3 +76,4 @@ export function createLiveStoneRenderer(apiKey:string,fetcher:typeof fetch=fetch
     }catch(error){const failed=failure(stage==='live_capture'?captureFailureStage(error):stage);return diagnostic?{kind:'provider_error'}:failed;}
   }};
 }
+

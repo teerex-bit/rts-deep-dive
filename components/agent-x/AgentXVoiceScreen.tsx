@@ -27,7 +27,8 @@ export function AgentXVoiceScreen({
   handsFree=false,
   makeHandsFree=createPrivateHandsFree,
   diagnosticUntil=0,
-}: {makeSocket?:SocketFactory;makePlayback?:PlaybackFactory;makeMicrophone?:()=>PrivateMicrophone;transcribe?:Transcribe;handsFree?:boolean;makeHandsFree?:typeof createPrivateHandsFree;diagnosticUntil?:number}={}) {
+  returning=false,
+}: {makeSocket?:SocketFactory;makePlayback?:PlaybackFactory;makeMicrophone?:()=>PrivateMicrophone;transcribe?:Transcribe;handsFree?:boolean;makeHandsFree?:typeof createPrivateHandsFree;diagnosticUntil?:number;returning?:boolean}={}) {
   const runtime=useRef<Runtime|null>(null);
   const diagnostic=Number.isFinite(diagnosticUntil)&&diagnosticUntil>Date.now()&&diagnosticUntil-Date.now()<=3_600_000;
   const evidence=useRef<{role:'guide'|'participant';at:number;text:string;wav?:string;outcome?:string;playedSeconds?:number}[]>([]);
@@ -276,12 +277,12 @@ export function AgentXVoiceScreen({
   return <section className={styles.screen}>
     <header><h1>SAI-RTS Formation Guide</h1></header>
     {(diagnostic||recordedCount>0)&&<aside><p>Private diagnostic recording: Stone clips are not independently verified. Participant replies are saved as text in this browser only.</p>{recordingLimited&&<p role="status">Recording size limit reached; some clips were not saved.</p>}<button type="button" disabled={!recordedCount} onClick={exportEvidence}>Download diagnostic recording ({recordedCount} entries)</button></aside>}
-    {phase==='consent'&&<p>Welcome. SAI is your live AI guide through the Reforming the Soul Formation curriculum. The curriculum is human-authored and fixed; SAI does not generate or change it. You may speak up, ask questions or pause at any time. By beginning, you agree that RTS saves your session progress and relevant discoveries in your own words so SAI can build on them when you return. The app does not save a full conversation transcript. You may choose not to share personal information.</p>}
+    {phase==='consent'&&<p>{returning?'Welcome back.':'Welcome.'} SAI is your live AI guide through the Reforming the Soul Formation curriculum. The curriculum is human-authored and fixed; SAI does not generate or change it. You may speak up, ask questions or pause at any time. By beginning, you agree that RTS saves your session progress and relevant discoveries in your own words so SAI can build on them when you return. The app does not save a full conversation transcript. You may choose not to share personal information.</p>}
     {['consent','restart'].includes(phase)&&handsFree&&<p>You may choose hands-free mode. It keeps the microphone active during this private conversation, detects speech, and sends utterances for transcription to SAI. Stone never receives microphone audio. End the conversation to turn the microphone off.</p>}
     {notice&&<p role="status">{notice}</p>}
     {['consent','restart','practice'].includes(phase)&&<>
-      {handsFree&&phase!=='practice'&&<button className="button" onClick={()=>void start(true)}>{phase==='consent'?'Begin hands-free conversation':'Return hands-free'}</button>}
-      <button className="button" onClick={()=>void start(false)}>{phase==='consent'?'Begin private conversation':phase==='practice'?'Check practice period':'Return to session'}</button>
+      {handsFree&&phase!=='practice'&&<button className="button" onClick={()=>void start(true)}>{phase==='consent'&&!returning?'Begin hands-free conversation':'Return hands-free'}</button>}
+      <button className="button" onClick={()=>void start(false)}>{phase==='consent'&&!returning?'Begin private conversation':phase==='practice'?'Check practice period':'Return to session'}</button>
     </>}
     {phase==='opening'&&<p role="status">Opening private conversation…</p>}
     {phase==='reauth'&&<a href="/sign-in">Sign in</a>}
@@ -318,4 +319,5 @@ export function AgentXVoiceScreen({
     </>}
   </section>;
 }
+
 

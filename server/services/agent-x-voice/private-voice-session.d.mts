@@ -23,7 +23,7 @@ export interface VoiceDependencies {
   };
   renderer:{
     diagnosticUntil?:number;
-    render(text:string):Promise<{kind:'success';verified:boolean;diagnostic?:boolean;transcript:string;bytes:Uint8Array;usage?:RenderUsage|null}|{kind:'provider_error';usage?:RenderUsage|null;retryable?:boolean}>;
+    render(text:string):Promise<{kind:'success';verified:boolean;diagnostic?:boolean;transcript:string;bytes:Uint8Array;usage?:RenderUsage|null}|{kind:'provider_error';usage?:RenderUsage|null;retryable?:boolean;splitWavRetry?:boolean}>;
   };
   maxClipBytes?:number;
 }
@@ -42,3 +42,4 @@ export interface VoiceSession {
 }
 /** Draft: actual server route must derive enablement from trusted environment, never client input. */
 export function openPrivateVoiceSession(input:{handle:string;consent:boolean},deps:VoiceDependencies):Promise<VoiceSession|Failure>;
+

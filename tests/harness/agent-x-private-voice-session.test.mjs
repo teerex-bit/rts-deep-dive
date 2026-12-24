@@ -203,3 +203,34 @@ test('participant interrupt during second reservation prevents the retry dispatc
   assert.equal((await s.interrupt()).kind,'interrupt_pending');release();
   assert.equal((await pending).kind,'interrupted');assert.equal(attempts,1);assert.deepEqual(settlement,['provider_error','not_dispatched']);assert.equal(f.commits[0].delivery.deliveredText,'');
 });
+
+
+test('actual word mismatch recovers with independently verified exact half passages and three settled reservations',async()=>{
+ const text='Notice the ordinary moments of your morning. Invite God into those moments with you.';
+ const left='Notice the ordinary moments of your morning. ',right='Invite God into those moments with you.';
+ const {pcmWav}=await import('../../server/services/agent-x-live-stone.mjs');
+ const parts=[Uint8Array.from([1,2,3,4]),Uint8Array.from([5,6,7,8])];
+ const events=[];
+ const f=fixture({
+  guide:{async prepare(){return{kind:'prepared',turnId:'split',text,chunks:[text]}},async commitDelivery(_i,d){events.push(d.deliveredText)}},
+  budget:{async reserve(_i,q){events.push(['reserve',q.inputCharacters]);return{async settle(r){events.push(['settle',r.kind])}}}},
+  renderer:{async render(t){events.push(['render',t]);if(t===text)return{kind:'provider_error',retryable:true,splitWavRetry:true}; const i=t===left?0:t===right?1:-1;if(i<0)throw Error('Unexpected split');return{kind:'success',verified:true,transcript:t,bytes:pcmWav([parts[i]])}}}
+ });
+ const s=await ready(f);await s.begin('begin');
+ const result=await s.render({turnId:'split',index:0});assert.equal(result.kind,'audio');
+ assert.deepEqual(Array.from(result.bytes),Array.from(pcmWav(parts)));assert.equal(result.text,text);
+ assert.deepEqual(events,[['reserve',text.length],['render',text],['settle','provider_error'],['reserve',left.length],['render',left],['settle','success'],['reserve',right.length],['render',right],['settle','success']]);
+ assert.equal((await s.acknowledge({turnId:'split',index:0})).kind,'delivered');assert.equal(events.at(-1),text);
+});
+test('a split recovery cannot release the first half if the other half fails independent verification',async()=>{
+ const text='Notice the ordinary moments of your morning. Invite God into those moments with you.';
+ const {pcmWav}=await import('../../server/services/agent-x-live-stone.mjs');
+ let attempts=0;const f=fixture({guide:{async prepare(){return{kind:'prepared',turnId:'split',text,chunks:[text]}},async commitDelivery(_i,d){assert.equal(d.deliveredText,'');}},renderer:{async render(t){attempts++;return attempts===1?{kind:'provider_error',retryable:true,splitWavRetry:true}:attempts===2?{kind:'success',verified:true,transcript:t,bytes:pcmWav([Uint8Array.from([1,2])])}:{kind:'success',verified:false,transcript:t,bytes:pcmWav([Uint8Array.from([3,4])])};}}});
+ const s=await ready(f);await s.begin('begin');assert.equal((await s.render({turnId:'split',index:0})).kind,'voice_unavailable');assert.equal(attempts,3);assert.equal(f.counts().settlements,3);assert.equal((await s.acknowledge({turnId:'split',index:0})).kind,'invalid_ack');
+});
+test('split recovery never dispatches the second fragment without a separate reservation',async()=>{
+ const text='Notice the ordinary moments of your morning. Invite God into those moments with you.';
+ const {pcmWav}=await import('../../server/services/agent-x-live-stone.mjs');
+ let attempts=0,reservations=0,settlements=0;const f=fixture({guide:{async prepare(){return{kind:'prepared',turnId:'split',text,chunks:[text]}},async commitDelivery(_i,d){assert.equal(d.deliveredText,'');}},budget:{async reserve(){return ++reservations===3?null:{async settle(){settlements++}}}},renderer:{async render(t){attempts++;return attempts===1?{kind:'provider_error',retryable:true,splitWavRetry:true}: {kind:'success',verified:true,transcript:t,bytes:pcmWav([Uint8Array.from([1,2])])};}}});
+ const s=await ready(f);await s.begin('begin');assert.equal((await s.render({turnId:'split',index:0})).kind,'budget_blocked');assert.equal(attempts,2);assert.equal(settlements,2);assert.equal((await s.acknowledge({turnId:'split',index:0})).kind,'invalid_ack');
+});

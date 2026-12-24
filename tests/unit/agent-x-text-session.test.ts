@@ -41,6 +41,20 @@ describe('Agent X private text conversation', () => {
     ]);
     expect(f.budget.reserve).toHaveBeenCalledTimes(2);
   });
+  it('reopens the unfinished session with an application-owned welcome back, without another first-time introduction',async()=>{
+    const f=fixture(),first=await createAgentXTextSession(f.deps);
+    if(first.kind!=='ready')throw new Error('Expected ready');
+    first.close();
+    const returned=await createAgentXTextSession(f.deps);
+    if(returned.kind!=='ready')throw new Error('Expected ready');
+    expect(returned.mode).toBe('welcome-back-and-restart');
+    expect(returned.sessionKey).toBe('introduction');
+    const prepared=await returned.prepareVoice({kind:'opening',inputId:'return'});
+    expect(prepared).toMatchObject({kind:'prepared',text:'Welcome back.\n\nGuide reply',chunks:['Welcome back.\n\n','Guide reply']});
+    const instruction=f.provider.respond.mock.calls[0][0].input.at(-1)?.content;
+    expect(instruction).toContain('Do not reintroduce yourself');
+    expect(instruction).not.toContain('introduce yourself as SAI');
+  });
   it('voice prepare does not commit unheard guide text and rejects invalid chunk boundary',async()=>{
     const f=fixture(),session=await createAgentXTextSession(f.deps);
     if(session.kind!=='ready')throw new Error('Expected ready');
@@ -276,3 +290,4 @@ describe('participant continuity adapter in guide session',()=>{
     expect(f.provider.respond).not.toHaveBeenCalled();
   });
 });
+
