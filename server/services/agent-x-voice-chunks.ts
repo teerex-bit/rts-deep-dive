@@ -20,6 +20,17 @@ export function splitVoiceChunks(text:string,maxLength=300):string[]{
         const space=window.search(/\s+\S*$/);
         if(space>maxLength/4)end=start+space+1;
       }
+      // A paragraph separator may straddle the exact clip limit. Avoid a
+      // separate whitespace-only audio request by leaving the final spoken
+      // word with that separator instead, while retaining every character.
+      if(end<paragraphEnd&&!text.slice(end,paragraphEnd).trim()){
+        const incomplete=text.slice(start,end).match(/\s+(\S+)\s*$/);
+        const lastWord=incomplete?.[1];
+        if(lastWord&&incomplete.index!==undefined){
+          const beforeWord=start+incomplete.index+incomplete[0].indexOf(lastWord);
+          if(beforeWord>start&&paragraphEnd-beforeWord<=maxLength)end=beforeWord;
+        }
+      }
       if(end<text.length){
         const before=text.charCodeAt(end-1),after=text.charCodeAt(end);
         if(before>=0xd800&&before<=0xdbff&&after>=0xdc00&&after<=0xdfff)end--;

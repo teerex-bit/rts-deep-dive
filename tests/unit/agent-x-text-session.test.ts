@@ -291,3 +291,28 @@ describe('participant continuity adapter in guide session',()=>{
   });
 });
 
+
+it('a complete prepared returning Introduction avoids a new guide request but a participant question remains live',async()=>{
+  const f=fixture();
+  const preparedIntroduction={
+    opening:vi.fn(async (_source:unknown,mode:string)=>mode==='welcome-back-and-restart'?'Welcome back.\n\nauthored lesson':null),
+    lookup:vi.fn(async (_source:unknown,text:string)=>({kind:'success' as const,verified:true as const,transcript:text,bytes:new Uint8Array([9,8,7])})),
+  };
+  const first=await createAgentXTextSession({...f.deps,preparedIntroduction});
+  if(first.kind!=='ready')throw new Error('Expected engine');
+  first.close();
+  const returned=await createAgentXTextSession({...f.deps,preparedIntroduction});
+  if(returned.kind!=='ready')throw new Error('Expected engine');
+  const opening=await returned.prepareVoice({kind:'opening',inputId:'return'});
+  if(opening.kind!=='prepared')throw new Error('Expected voice');
+  expect(opening.text).toBe('Welcome back.\n\nauthored lesson');
+  expect(f.provider.respond).not.toHaveBeenCalled();
+  expect(f.budget.reserve).not.toHaveBeenCalled();
+  expect(returned.completionReady()).toBe(false);
+  expect(await returned.lookupPreparedAudio?.(opening.chunks[0])).toMatchObject({kind:'success',verified:true});
+  await returned.commitVoiceDelivery({turnId:opening.turnId,state:'interrupted',deliveredText:opening.chunks[0],undeliveredText:opening.chunks.slice(1).join('')});
+  const question=await returned.prepareVoice({kind:'participant',inputId:'question',transcript:'Explain that'});
+  expect(question).toMatchObject({kind:'prepared',text:'Guide reply'});
+  expect(f.provider.respond).toHaveBeenCalledTimes(1);
+  expect(f.budget.reserve).toHaveBeenCalledTimes(1);
+});

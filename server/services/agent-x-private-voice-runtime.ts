@@ -61,7 +61,7 @@ export function createPrivateVoiceRuntimeHandler(config:Runtime,readCookies:()=>
       return startAgentXPilot(true,{
         database:config.database,repository:config.repository,actorClient:client,participantHistory:config.participantHistory,
         model:config.model,maxOutputTokens:config.maxOutputTokens,budget:config.guideBudget,
-        provider:config.provider,enabled:true,deployment:'preview',
+        provider:config.provider,enabled:true,deployment:'preview',preparedIntroduction:config.preparedIntroduction,
       });
     };
     return createPrivateVoiceUpgradeHandler({

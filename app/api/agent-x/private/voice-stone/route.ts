@@ -2,6 +2,8 @@ import { privatePilotConfig, verifiedPrivateActor } from '../../../../../server/
 import { createPrivateVoiceRuntimeHandler } from '../../../../../server/services/agent-x-private-voice-runtime';
 import { createLiveStoneRenderer } from '../../../../../server/ai/agent-x-live-stone-renderer';
 import { createLiveStoneBudget } from '../../../../../server/services/agent-x-live-stone-budget';
+import { createPreparedIntroductionRuntime } from '../../../../../server/services/agent-x-prepared-introduction';
+import { configuredLiveGuideVoice } from '../../../../../server/services/agent-x-live-stone.mjs';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export const maxDuration=300;
@@ -12,5 +14,7 @@ export async function GET(request:Request){
   if(new URL(request.url).origin!==config.trustedOrigin)return new Response(null,{status:403});
   const actor=await verifiedPrivateActor(config);
   if(!actor)return new Response(null,{status:401});
-  return createPrivateVoiceRuntimeHandler({...config,enabled:true,deployment:'preview',roster:[actor],renderer:createLiveStoneRenderer(config.apiKey),voiceBudget:createLiveStoneBudget(config.database)})(request);
+  const renderer=createLiveStoneRenderer(config.apiKey);
+  const preparedIntroduction=configuredLiveGuideVoice()==='vesper'&&!(Number.isFinite(renderer.diagnosticUntil)&&Number(renderer.diagnosticUntil)>Date.now())?createPreparedIntroductionRuntime(config.database):undefined;
+  return createPrivateVoiceRuntimeHandler({...config,enabled:true,deployment:'preview',roster:[actor],renderer,voiceBudget:createLiveStoneBudget(config.database),preparedIntroduction})(request);
 }

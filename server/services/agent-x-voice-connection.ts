@@ -78,6 +78,7 @@ export function createAgentXVoiceConnection(deps:Dependencies){
           const handle=randomUUID();
           const session=await openPrivateVoiceSession({handle,consent:true},{
             enabled:true,deployment:'preview',budget:deps.budget,renderer:deps.renderer,maxClipBytes:deps.maxClipBytes,
+            preparedAudio:entry.lookupPreparedAudio,
             authorize:async h=>{
               if(h!==handle||!await allowed())return null;
               const b=await entry.voiceBinding();

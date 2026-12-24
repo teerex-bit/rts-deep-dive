@@ -4,6 +4,7 @@ import { requireActor } from '../auth/require-actor';
 import { buildAgentXGuideRequest, extractSaiResponse, openAiAgentXGuideProvider, readGuideGovernance, type AgentXGuideProvider, type GuideResult } from '../ai/agent-x-guide';
 import { appendAuthoredOpening } from '../ai/agent-x-guide-opening';
 import { splitVoiceChunks } from './agent-x-voice-chunks';
+import type { PreparedIntroductionRuntime } from './agent-x-prepared-introduction';
 import { configuredAgentXRepository, openAgentXSession, type AgentXActorClient, type AgentXSessionRepository } from './agent-x-session-service';
 
 import type { SaiHistoryRepository } from '../data/history-repository';
@@ -11,7 +12,7 @@ type BudgetReservation = { settle(result: { kind: GuideResult['kind']; usage: { 
 type PilotBudget = { reserve(input: { actorId: string; model: string; inputBytes: number; maxOutputTokens: number }): Promise<BudgetReservation | null> };
 type Dependencies = {
   repository?: AgentXSessionRepository; actorClient?: AgentXActorClient; sources?: string; governance?: string;
-  model: string; maxOutputTokens: number; budget: PilotBudget; provider?: AgentXGuideProvider; participantHistory?: SaiHistoryRepository;
+  model: string; maxOutputTokens: number; budget: PilotBudget; provider?: AgentXGuideProvider; participantHistory?: SaiHistoryRepository; preparedIntroduction?:PreparedIntroductionRuntime;
 };
 type GuideEvent = {kind:'opening';inputId:string}|{kind:'participant';inputId:string;transcript:string}|{kind:'resume';inputId:string};
 type VoiceCommit = {turnId:string;state:'complete'|'interrupted';deliveredText:string;undeliveredText:string};
@@ -137,6 +138,9 @@ export async function createAgentXTextSession(deps: Dependencies) {
       await verifyActive();
       return {actorId,revision:checkpoint.revision};
     },
+    lookupPreparedAudio:deps.preparedIntroduction&&source.sessionKey==='introduction'?async(text:string)=>{
+      return deps.preparedIntroduction!.lookup(source,text);
+    }:undefined,
     async prepareVoice(event:GuideEvent) {
       if(busy||pendingVoice)return {kind:'busy' as const};
       busy=true;
@@ -151,11 +155,22 @@ export async function createAgentXTextSession(deps: Dependencies) {
           if(!undeliveredVoiceText.trim())return {kind:'no_turn' as const};
           text=undeliveredVoiceText;
         } else {
-          const result=await generate(event);
-          if(result.kind==='provider_error'||result.kind==='timeout'){close();return {kind:'restart_required' as const};}
-          if(result.kind!=='success')return {kind:result.kind};
-          if(event.kind==='opening')openingBegun=true;
-          text=result.text;
+          // Only the complete version-bound prepared returning Introduction
+          // may bypass live opening generation. Other sessions, first visits
+          // and every participant question retain the existing guide path.
+          let prepared:string|null=null;
+          if(event.kind==='opening'&&source.sessionKey==='introduction'&&deps.preparedIntroduction){
+            prepared=await deps.preparedIntroduction.opening(source,mode);
+            await verifyActive();
+          }
+          if(prepared){text=prepared;openingBegun=true;}
+          else{
+            const result=await generate(event);
+            if(result.kind==='provider_error'||result.kind==='timeout'){close();return {kind:'restart_required' as const};}
+            if(result.kind!=='success')return {kind:result.kind};
+            if(event.kind==='opening')openingBegun=true;
+            text=result.text;
+          }
         }
         const turnId=randomUUID(), chunks=splitVoiceChunks(text);
         pendingVoice={turnId,event,text,chunks};

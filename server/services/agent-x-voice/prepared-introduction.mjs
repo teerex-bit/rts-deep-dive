@@ -52,3 +52,53 @@ export function createPreparedIntroductionAudio(source,splitChunks,readVerified)
     }catch{return null;}
   };
 }
+
+// Catalog is built at runtime from the exact protected approved snapshot.
+// No visitor input may enter it. Trim separators for the spoken asset only.
+export function preparedIntroductionCatalog(source,splitChunks){
+  const text=introSpokenText(source);
+  if(!text)return [];
+  const unique=new Map();
+  for(const chunk of splitChunks('Welcome back.\n\n'+text)){
+    const spoken=chunk.trim(),textHash=digest(spoken);
+    if(!spoken||spoken.length>300)return [];
+    unique.set(textHash,{text:spoken,scriptVersion:source.scriptVersion,voice,model,textHash});
+  }
+  return [...unique.values()];
+}
+export async function preparedIntroductionOpening(source,splitChunks,mode,listHashes){
+  if(mode!=='welcome-back-and-restart')return null;
+  const catalog=preparedIntroductionCatalog(source,splitChunks);
+  if(!catalog.length)return null;
+  try{
+    const present=new Set(await listHashes());
+    if(catalog.every(item=>present.has(item.textHash)))return 'Welcome back.\n\n'+introSpokenText(source);
+  }catch{}
+  return null;
+}
+// One explicit operator operation prepares at most one missing exact clip.
+// Each dispatch has a separate existing budget reservation; no client text,
+// actor IDs or arbitrary render targets are accepted by this contract.
+export async function prepareNextIntroductionClip({source,splitChunks,listHashes,authorize,reserve,render,store}){
+  const catalog=preparedIntroductionCatalog(source,splitChunks);
+  if(!catalog.length)return {kind:'unavailable'};
+  if(!await authorize())return {kind:'authentication_required'};
+  const present=new Set(await listHashes());
+  const missing=catalog.filter(item=>!present.has(item.textHash));
+  if(!missing.length)return {kind:'ready',total:catalog.length,remaining:0};
+  const {text,...key}=missing[0];
+  const reservation=await reserve(text);
+  if(!reservation)return {kind:'budget_blocked'};
+  if(!await authorize()){
+    try{await reservation.settle({kind:'not_dispatched',usage:null});}catch{return {kind:'accounting_error'};}
+    return {kind:'authentication_required'};
+  }
+  let result;
+  try{result=await render(text);}catch{result={kind:'provider_error'};}
+  try{await reservation.settle({kind:result.kind,usage:result.usage??null});}catch{return {kind:'accounting_error'};}
+  if(!await authorize())return {kind:'authentication_required'};
+  if(result.kind!=='success'||result.verified!==true||result.diagnostic===true||
+     result.transcript!==text||!validWav(result.bytes))return {kind:'voice_unavailable'};
+  await store({...key,verified:true,audioHash:digest(result.bytes),bytes:result.bytes});
+  return {kind:'prepared',total:catalog.length,remaining:missing.length-1};
+}

@@ -28,7 +28,7 @@ export async function startAgentXPilot(consent: unknown, deps: Dependencies) {
       repository: deps.repository, actorClient: deps.actorClient,
       model: deps.model, maxOutputTokens: deps.maxOutputTokens,
       budget: deps.budget, provider: deps.provider, participantHistory:deps.participantHistory,
-      sources: snapshots.sources, governance: snapshots.governance,
+      sources: snapshots.sources, governance: snapshots.governance,preparedIntroduction:deps.preparedIntroduction,
     });
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return { kind: 'authentication_required' as const };

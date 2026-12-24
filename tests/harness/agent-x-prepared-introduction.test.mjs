@@ -41,3 +41,35 @@ test('prepared storage failure, wrong digest, wrong version and wrong voice neve
  const prep=createPreparedIntroductionAudio(source,split,async()=>{throw Error('storage');});
  assert.equal(await prep('First authorized passage.'),null);
 });
+
+test('one operator prefill reserves and settles before storing only independently verified approved audio',async()=>{
+ const {prepareNextIntroductionClip}=await import('../../server/services/agent-x-voice/prepared-introduction.mjs');
+ const bytes=pcmWav([Buffer.from([1,2,3,4])]);const events=[];
+ const result=await prepareNextIntroductionClip({source,splitChunks:split,
+  listHashes:async()=>[],authorize:async()=>true,
+  reserve:async text=>{events.push(['reserve',text]);return{async settle(outcome){events.push(['settle',outcome.kind]);}}},
+  render:async text=>{events.push(['render',text]);return{kind:'success',verified:true,transcript:text,bytes,usage:{inputCharacters:text.length}};},
+  store:async row=>{events.push(['store',row]);}});
+ assert.equal(result.kind,'prepared');assert.equal(result.total,4);assert.equal(result.remaining,3);
+ assert.deepEqual(events.slice(0,3),[['reserve','Welcome back.'],['render','Welcome back.'],['settle','success']]);
+ assert.deepEqual(events[3][1],{scriptVersion:version,model:'gpt-live-1.1',voice:'vesper',textHash:hash('Welcome back.'),audioHash:hash(bytes),verified:true,bytes});
+});
+test('operator prefill refuses unauthorized, budget-blocked or unverified clips without storing bytes',async()=>{
+ const {prepareNextIntroductionClip}=await import('../../server/services/agent-x-voice/prepared-introduction.mjs');
+ let writes=0,renders=0,settlements=[];
+ const base={source,splitChunks:split,listHashes:async()=>[],authorize:async()=>true,
+ reserve:async()=>({async settle(r){settlements.push(r.kind);}}),
+ render:async text=>{renders++;return{kind:'success',verified:false,transcript:text,bytes:pcmWav([Buffer.from([1,2])])};},
+ store:async()=>{writes++;}};
+ assert.equal((await prepareNextIntroductionClip({...base,authorize:async()=>false})).kind,'authentication_required');
+ assert.equal((await prepareNextIntroductionClip({...base,reserve:async()=>null})).kind,'budget_blocked');
+ assert.equal((await prepareNextIntroductionClip(base)).kind,'voice_unavailable');
+ assert.equal(writes,0);assert.equal(renders,1);assert.deepEqual(settlements,['success']);
+});
+test('complete exact-version catalog allows deterministic returned authored opening; missing or stale hash does not',async()=>{
+ const {preparedIntroductionOpening}=await import('../../server/services/agent-x-voice/prepared-introduction.mjs');
+ const hashes=['Welcome back.','First authorized passage.','Second authorized passage.','Final authorized passage.'].map(hash);
+ assert.equal(await preparedIntroductionOpening(source,split,'welcome-back-and-restart',async()=>hashes),'Welcome back.\n\n'+expected);
+ assert.equal(await preparedIntroductionOpening(source,split,'welcome-back-and-restart',async()=>hashes.slice(0,-1)),null);
+ assert.equal(await preparedIntroductionOpening(source,split,'begin',async()=>hashes),null);
+});
