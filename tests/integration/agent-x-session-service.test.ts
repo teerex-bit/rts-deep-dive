@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createAgentXTextSession } from '../../server/services/agent-x-text-session';
 import { createAgentXVoiceConnection } from '../../server/services/agent-x-voice-connection';
 import { openAgentXSession } from '../../server/services/agent-x-session-service';
-import { agentXCheckpointRepository } from '../../server/data/agent-x-checkpoint-repository';
+import { agentXCheckpointRepository, hasAgentXPriorCheckpoint } from '../../server/data/agent-x-checkpoint-repository';
 import { sourceDigest, resolveApprovedAgentXSession } from '../../server/ai/agent-x-approved-source';
 import { createTestPool } from '../helpers/db';
 
@@ -30,10 +30,14 @@ afterAll(async () => {
 
 describe('Agent X authenticated session service with database checkpoints', () => {
   it('isolates two participants and restarts only the unfinished authored session', async () => {
+    expect(await hasAgentXPriorCheckpoint(pool,a)).toBe(false);
+    expect(await hasAgentXPriorCheckpoint(pool,b)).toBe(false);
     const beginA = await openAgentXSession({ repository, sources, actorClient: auth(a) });
     expect(beginA).toMatchObject({ kind: 'ready', mode: 'begin', source: { sessionKey: 'introduction' } });
     const key = resolveApprovedAgentXSession('introduction', sources);
     expect(await repository.get(b, key)).toBeNull();
+    expect(await hasAgentXPriorCheckpoint(pool,a)).toBe(true);
+    expect(await hasAgentXPriorCheckpoint(pool,b)).toBe(false);
     expect(await repository.save(a, { ...key, expectedRevision: 1, state: 'paused' })).toMatchObject({ state: 'paused' });
     const returnA = await openAgentXSession({ repository, sources, actorClient: auth(a) });
     expect(returnA).toMatchObject({ kind: 'ready', mode: 'welcome-back-and-restart', checkpoint: { state: 'active', revision: 3 } });
@@ -54,8 +58,11 @@ describe('Agent X authenticated session service with database checkpoints', () =
     expect(await send('early','complete')).toMatchObject({kind:'not_ready'});
     const turn=await send('begin','begin');
     expect(turn.kind).toBe('ready');
-    expect(await send('render','render',{turnId:turn.turnId,index:0})).toMatchObject({kind:'audio'});
-    expect(await send('ack','acknowledge',{turnId:turn.turnId,index:0})).toMatchObject({kind:'delivered',completionReady:true});
+    expect(await send('render','render',{turnId:turn.turnId,index:0})).toMatchObject({kind:'audio',text:'Welcome back.\n\n',hasNext:true});
+    expect(await send('ack','acknowledge',{turnId:turn.turnId,index:0})).toMatchObject({kind:'acknowledged'});
+    expect(await send('greeting-only','complete')).toMatchObject({kind:'not_ready'});
+    expect(await send('render-teaching','render',{turnId:turn.turnId,index:1})).toMatchObject({kind:'audio',text:'synthetic teaching',hasNext:false});
+    expect(await send('ack-teaching','acknowledge',{turnId:turn.turnId,index:1})).toMatchObject({kind:'delivered',completionReady:true});
     expect(await repository.get(a,key)).toMatchObject({state:'active',revision:3});
     expect(await send('complete','complete')).toMatchObject({kind:'session_completed'});
     expect(await repository.get(a,key)).toMatchObject({state:'completed',revision:4,completedAt:expect.any(Date)});
