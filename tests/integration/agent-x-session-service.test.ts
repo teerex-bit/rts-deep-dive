@@ -60,7 +60,7 @@ describe('Agent X authenticated session service with database checkpoints', () =
     expect(turn.kind).toBe('ready');
     expect(await send('render','render',{turnId:turn.turnId,index:0})).toMatchObject({kind:'audio',text:'Welcome back.\n\n',hasNext:true});
     expect(await send('ack','acknowledge',{turnId:turn.turnId,index:0})).toMatchObject({kind:'acknowledged'});
-    expect(await send('greeting-only','complete')).toMatchObject({kind:'not_ready'});
+    expect(await send('greeting-only','complete')).toMatchObject({kind:'busy'});
     expect(await send('render-teaching','render',{turnId:turn.turnId,index:1})).toMatchObject({kind:'audio',text:'synthetic teaching',hasNext:false});
     expect(await send('ack-teaching','acknowledge',{turnId:turn.turnId,index:1})).toMatchObject({kind:'delivered',completionReady:true});
     expect(await repository.get(a,key)).toMatchObject({state:'active',revision:3});
