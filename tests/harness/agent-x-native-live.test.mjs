@@ -48,3 +48,12 @@ test('untrusted browser cannot send instruction, delegation, or session mutation
  assert.deepEqual(session.client.data_channel.allowed_client_events,['session.close']);
  assert.deepEqual(session.client.data_channel.allowed_server_events.map(x=>x.type),['session.started','session.closed','session.input_transcript.delta','session.output_transcript.delta','error']);
 });
+
+test('browser disconnect reports unconfirmed and releases microphone',async()=>{
+ const seen=[];let stopped=0;const events={},channelEvents={};
+ const channel={readyState:'open',addEventListener:(k,f)=>channelEvents[k]=f,send:()=>{},close:()=>{}};
+ const peer={iceGatheringState:'complete',localDescription:{sdp:offer},addTrack:()=>{},addEventListener:(k,f)=>events[k]=f,createDataChannel:()=>channel,createOffer:async()=>({sdp:offer}),setLocalDescription:async()=>{},setRemoteDescription:async()=>{},close:()=>{}};
+ const track={stop:()=>stopped++};const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
+ await openNativeLive({peer,stream,audio:{srcObject:null},exchange:async()=>({sdp:offer}),onEvent:e=>seen.push(e),setTimer:()=>1,clearTimer:()=>{}});
+ channelEvents.close();assert.deepEqual(seen,[{type:'session.unconfirmed'}]);assert.equal(stopped,1);
+});
