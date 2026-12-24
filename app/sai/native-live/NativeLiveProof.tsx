@@ -1,8 +1,8 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
-import {openNativeLive} from '../../../server/services/agent-x-native-live-client.mjs';
+import {openNativeLive,nativeLiveDiagnostic} from '../../../server/services/agent-x-native-live-client.mjs';
 type Handle={close:()=>void;readonly ready:boolean};
-export function NativeLiveProof(){
+export function NativeLiveProof({trustedOrigin}:{trustedOrigin:string}){
  const audio=useRef<HTMLAudioElement>(null);
  const handle=useRef<Handle|null>(null);
  const disposed=useRef(false);
@@ -14,18 +14,20 @@ export function NativeLiveProof(){
  useEffect(()=>{disposed.current=false;return()=>{disposed.current=true;handle.current?.close()}},[]);
  async function start(){
   if(busy||!audio.current)return;
+  if(window.location.origin!==trustedOrigin){setStatus('Wrong private pilot address. Open the permanent pilot address below; no session was started.');return;}
   setBusy(true);setStatus('Requesting microphone…');setYou('');setSai('');setTiming(null);
-  let stream:MediaStream|undefined;let terminal=false;
+  let stream:MediaStream|undefined;let terminal=false;let stage='Microphone access';
   try{
    const started=performance.now();
    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
    if(disposed.current){stream.getTracks().forEach(t=>t.stop());return;}
-   setStatus('Connecting directly to Live…');
+   stage='WebRTC peer creation';setStatus('Connecting directly to Live…');
    const peer=new RTCPeerConnection();
    const proof=await openNativeLive({peer,stream,audio:audio.current,
+    onStage:s=>{stage=s;setStatus(s+"…")},
     exchange:async sdp=>{
      const r=await fetch('/api/agent-x/private/native-live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sdp}),cache:'no-store'});
-     if(!r.ok)throw Error('Private Live connection unavailable');
+     if(!r.ok){const body=await r.json().catch(()=>null);throw Object.assign(new Error('Private Live connection unavailable'),{kind:body?.kind,status:r.status});}
      return r.json();
     },
     onEvent:e=>{
@@ -38,15 +40,16 @@ export function NativeLiveProof(){
    });
    if(disposed.current||terminal){proof.close();return;}
    handle.current=proof;setStatus(proof.ready?'Connected · Speak to SAI':'Waiting for Live session…');
-  }catch{
+  }catch(error){
    stream?.getTracks().forEach(t=>t.stop());
-   if(!disposed.current){setStatus('Unable to connect. No transcript saved.');setBusy(false);}
+   if(!disposed.current){setStatus(nativeLiveDiagnostic(stage,error)+' No transcript saved.');setBusy(false);}
   }
  }
  function end(){handle.current?.close();setStatus('Closing session…')}
  return <section><p role="status">{status}</p>{timing!==null&&<p>Connection ready: {(timing/1000).toFixed(2)} s (not time to first speech).</p>}
  <button type="button" disabled={busy} onClick={start}>Start direct connection</button>{' '}
  <button type="button" disabled={!busy||!handle.current} onClick={end}>End conversation</button>
+ <p><a href={trustedOrigin+'/sai/native-live'}>Open permanent private pilot address</a></p>
  <p>Ask Sai to read the approved passage, then interrupt with a question.</p>
  <audio ref={audio} autoPlay controls/>
  <h2>You</h2><p>{you}</p><h2>SAI</h2><p>{sai}</p></section>;

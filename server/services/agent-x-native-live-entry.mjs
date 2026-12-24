@@ -27,8 +27,9 @@ export function createNativeLiveEntry({trustedOrigin,authorize,readExcerpt,creat
    if(!body||typeof body!=='object'||Object.keys(body).length!==1)throw Error('Invalid body');
    sdp=nativeLiveOffer(body.sdp);
   }catch{return response('invalid_offer',400)}
+  let approvedExcerpt;
+  try{approvedExcerpt=await readExcerpt()}catch{return response('source_unavailable',503)}
   try{
-   const approvedExcerpt=await readExcerpt();
    if(!await authorize())return response('authentication_required',401);
    const result=await create({sdp,approvedExcerpt});
    if(!await authorize())return response('authentication_required',401);

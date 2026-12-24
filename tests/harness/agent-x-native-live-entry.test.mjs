@@ -26,3 +26,8 @@ test('provider failure produces safe status without exposing exception text',asy
  const f=fixture({create:async()=>{throw Error('secret error message')}});
  const response=await f.handle(request());assert.equal(response.status,503);assert.deepEqual(await response.json(),{kind:'unavailable'});
 });
+
+test('approved source failure has a distinct safe diagnostic before session creation',async()=>{
+ const f=fixture({readExcerpt:async()=>{throw Error('secret source details')}});
+ const response=await f.handle(request());assert.equal(response.status,503);assert.deepEqual(await response.json(),{kind:'source_unavailable'});assert.deepEqual(f.calls,[]);
+});

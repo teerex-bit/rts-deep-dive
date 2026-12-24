@@ -57,3 +57,10 @@ test('browser disconnect reports unconfirmed and releases microphone',async()=>{
  await openNativeLive({peer,stream,audio:{srcObject:null},exchange:async()=>({sdp:offer}),onEvent:e=>seen.push(e),setTimer:()=>1,clearTimer:()=>{}});
  channelEvents.close();assert.deepEqual(seen,[{type:'session.unconfirmed'}]);assert.equal(stopped,1);
 });
+
+import {nativeLiveDiagnostic} from '../../server/services/agent-x-native-live-client.mjs';
+test('operator diagnostics identify microphone and server origin errors without secrets',()=>{
+ assert.equal(nativeLiveDiagnostic('Microphone access',{name:'NotFoundError',message:'secret'}),'Microphone access: no microphone available.');
+ assert.equal(nativeLiveDiagnostic('private session request',{kind:'forbidden',status:403,message:'secret'}),'private session request: private origin rejected (HTTP 403).');
+ assert.equal(nativeLiveDiagnostic('remote SDP answer',{name:'evil',kind:'secret',message:'secret'}),'remote SDP answer: operation failed.');
+});
