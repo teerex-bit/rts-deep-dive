@@ -71,7 +71,7 @@ export async function POST(req:Request){
   if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS||!Number.isInteger(b.index)||b.index<1||b.index>6)return respond({kind:'forbidden'},403);
   try{
    const chunks=await readChunks(config);
-   await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.thinking.append',delegation_id:null,content:'Approved Awaken source buffer passage '+(b.index+1)+' (use in order, only when appropriate; do not advance if interrupted): '+chunks[b.index]}]});
+   await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:b.automated===true?'session.instructions.append':'session.thinking.append',delegation_id:null,content:b.automated===true?'Technical operator test: read this exact approved Awaken passage aloud now, then pause. Do not add words, omit words, or invent a participant response: '+chunks[b.index]:'Approved Awaken source buffer passage '+(b.index+1)+' (use in order, only when appropriate; do not advance if interrupted): '+chunks[b.index]}]});
    console.info('SAI_BUFFER_PROBE_CHECKIN',b.index,Math.round((Date.now()-claim.startedAt)/1000));
    return respond({kind:'acknowledged',index:b.index});
   }catch{return respond({kind:'lookup_unconfirmed'},503)}
@@ -92,7 +92,7 @@ export async function POST(req:Request){
   if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
   const payload=nativeLiveConfig({sdp,approvedExcerpt:chunks[0].slice(0,500)});
   payload.session.instructions='You are SAI, pronounced sigh, the live RTS formation guide. This is a private technical continuity test of Awaken. Speak warmly and naturally. Use only supplied approved passages. You may answer a question using the supplied text; never invent missing RTS material, advance a checkpoint or claim completion. Other approved passages may arrive as quiet context. Read only in order and when requested, do not skip or repeat teaching. First approved Awaken passage: '+JSON.stringify(chunks[0]);
-  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:'Greet the participant and ask whether they would like to begin Awaken. Wait for their answer.'}]}];
+  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:b.automated===true?'This is an automated technical connection test with silent input. Greet briefly, read the first approved Awaken passage aloud once, then wait for the next passage. Do not invent a participant response.':'Greet the participant and ask whether they would like to begin Awaken. Wait for their answer.'}]}];
   dispatch=true;
   const r=await fetch('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
   if(r.status!==201)throw Error('provider start failed');
