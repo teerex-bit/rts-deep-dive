@@ -25,6 +25,8 @@ export interface VoiceDependencies {
     diagnosticUntil?:number;
     render(text:string):Promise<{kind:'success';verified:boolean;diagnostic?:boolean;transcript:string;bytes:Uint8Array;usage?:RenderUsage|null}|{kind:'provider_error';usage?:RenderUsage|null;retryable?:boolean;splitWavRetry?:boolean}>;
   };
+  /** Server-bound, independently verified prepared audio; never client supplied. */
+  preparedAudio?:(text:string)=>Promise<{kind:'success';verified:true;diagnostic?:false;transcript:string;bytes:Uint8Array}|null>;
   maxClipBytes?:number;
 }
 export type Failure={kind:PilotFailure};

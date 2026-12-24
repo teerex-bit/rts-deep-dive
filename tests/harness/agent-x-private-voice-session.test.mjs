@@ -234,3 +234,35 @@ test('split recovery never dispatches the second fragment without a separate res
  let attempts=0,reservations=0,settlements=0;const f=fixture({guide:{async prepare(){return{kind:'prepared',turnId:'split',text,chunks:[text]}},async commitDelivery(_i,d){assert.equal(d.deliveredText,'');}},budget:{async reserve(){return ++reservations===3?null:{async settle(){settlements++}}}},renderer:{async render(t){attempts++;return attempts===1?{kind:'provider_error',retryable:true,splitWavRetry:true}: {kind:'success',verified:true,transcript:t,bytes:pcmWav([Uint8Array.from([1,2])])};}}});
  const s=await ready(f);await s.begin('begin');assert.equal((await s.render({turnId:'split',index:0})).kind,'budget_blocked');assert.equal(attempts,2);assert.equal(settlements,2);assert.equal((await s.acknowledge({turnId:'split',index:0})).kind,'invalid_ack');
 });
+
+test('verified prepared opening audio plays without another provider reservation; participant reply stays live',async()=>{
+  const bytes=Uint8Array.from([9,8,7,6]);
+  const f=fixture({preparedAudio:async text=>({kind:'success',verified:true,transcript:text,bytes})});
+  const s=await ready(f);await s.begin('opening');
+  const clip=await s.render({turnId:'t1',index:0});
+  assert.deepEqual(clip.bytes,bytes);
+  assert.deepEqual(f.counts(),{reservations:0,settlements:0,renders:0});
+  assert.deepEqual(await s.acknowledge({turnId:'t1',index:0}),{kind:'acknowledged'});
+  assert.deepEqual(await s.interrupt(),{kind:'interrupted'});
+  await s.submit({inputId:'question',transcript:'What does first mean?'});
+  assert.deepEqual((await s.render({turnId:'t2',index:0})).bytes,Uint8Array.from([1,2]));
+  assert.deepEqual(f.counts(),{reservations:1,settlements:1,renders:1});
+});
+test('a missing, altered or unverified prepared clip falls back to live verified rendering',async()=>{
+  for(const clip of [null,{kind:'success',verified:false,transcript:'First. ',bytes:Uint8Array.from([9])},{kind:'success',verified:true,transcript:'Wrong',bytes:Uint8Array.from([9])},{kind:'success',verified:true,diagnostic:true,transcript:'First. ',bytes:Uint8Array.from([9])}]){
+    const f=fixture({preparedAudio:async()=>clip});const s=await ready(f);await s.begin('opening');
+    assert.deepEqual((await s.render({turnId:'t1',index:0})).bytes,Uint8Array.from([1,2]));
+    assert.deepEqual(f.counts(),{reservations:1,settlements:1,renders:1});
+  }
+});
+test('interrupt during prepared audio retrieval prevents delivery and any new paid call',async()=>{
+  let release;const f=fixture({preparedAudio:async text=>{await new Promise(r=>release=r);return{kind:'success',verified:true,transcript:text,bytes:Uint8Array.from([9])};}});
+  const s=await ready(f);await s.begin('opening');
+  const pending=s.render({turnId:'t1',index:0});
+  for(let i=0;i<10&&!release;i++)await new Promise(r=>setImmediate(r));
+  assert.ok(release,'prepared lookup started');
+  assert.deepEqual(await s.interrupt(),{kind:'interrupt_pending'});release();
+  assert.deepEqual(await pending,{kind:'interrupted'});
+  assert.deepEqual(f.counts(),{reservations:0,settlements:0,renders:0});
+  assert.equal(f.commits[0].delivery.deliveredText,'');
+});

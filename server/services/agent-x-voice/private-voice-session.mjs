@@ -50,13 +50,14 @@ export async function openPrivateVoiceSession(input, deps) {
   if (!binding || typeof binding.actorId !== 'string' || !Number.isSafeInteger(binding.revision) || binding.revision < 0) return result('authentication_required');
   const identity = Object.freeze({actorId:binding.actorId,revision:binding.revision,handle:input.handle});
   let active = true, busy = false, current = null, rendering = false, interrupted = false, openingStarted = false;
+  let currentEvent = null;
   const usedInputs = new Set(), clips = new Map();
   const same = b => b?.actorId === identity.actorId && b?.revision === identity.revision;
   async function valid() {
     if (!active) return false;
     try { const check = await deps.authorize(identity.handle); return active && same(check); } catch { return false; }
   }
-  function wipe() { active = false; clips.clear(); current = null; usedInputs.clear(); }
+  function wipe() { active = false; clips.clear(); current = null; currentEvent = null; usedInputs.clear(); }
   async function execute(action) {
     if (!await valid()) { wipe(); return result('authentication_required'); }
     if (busy) return result('busy');
@@ -72,7 +73,7 @@ export async function openPrivateVoiceSession(input, deps) {
     // Call only for this app-verified actor, revision and prepared turn. This does not complete a lesson.
     await deps.guide.commitDelivery(identity, { turnId: delivery.turnId, state: delivery.state,
       deliveredText: delivery.deliveredText, undeliveredText: delivery.undeliveredText });
-    current = null; clips.clear();
+    current = null; currentEvent = null; clips.clear();
     if (!await valid()) { wipe(); return result('authentication_required'); }
     return result('delivered');
   }
@@ -87,6 +88,7 @@ export async function openPrivateVoiceSession(input, deps) {
     if (!await valid()) { wipe(); return result('authentication_required'); }
     if (prepared.kind !== 'prepared') return result(prepared.kind);
     current = createVoiceDelivery({turnId:prepared.turnId,text:prepared.text,chunks:prepared.chunks});
+    currentEvent = event.kind;
     if (interrupted) {
       current.interrupt();
       await flush();
@@ -148,9 +150,29 @@ export async function openPrivateVoiceSession(input, deps) {
           }
           return {rendered};
         };
-        let first=await attempt(next.text);
-        if(first.control)return first.control;
-        let rendered=first.rendered;
+        // A server-owned, source-bound prepared clip avoids a new paid render.
+        // Never use this path for a generated participant reply or the diagnostic.
+        // The same verified playback and acknowledgement gates remain in force.
+        let rendered;
+        if((currentEvent==='opening'||currentEvent==='resume')&&deps.preparedAudio&&
+           !(Number.isFinite(deps.renderer.diagnosticUntil)&&deps.renderer.diagnosticUntil>Date.now())){
+          let prepared;
+          try{prepared=await deps.preparedAudio(next.text);}catch{}
+          if(!await valid()){wipe();return result('authentication_required');}
+          if(interrupted||current?.getResult().state!=='playing'){
+            await flush();return result('interrupted');
+          }
+          if(prepared?.kind==='success'&&prepared.verified===true&&prepared.diagnostic!==true&&
+             prepared.transcript===next.text&&prepared.bytes instanceof Uint8Array&&
+             prepared.bytes.length>0&&prepared.bytes.length<=(deps.maxClipBytes??2_000_000)){
+            rendered=prepared;
+          }
+        }
+        if(!rendered){
+          const first=await attempt(next.text);
+          if(first.control)return first.control;
+          rendered=first.rendered;
+        }
         if(rendered.kind==='provider_error'&&rendered.retryable===true){
           // Actual independent word mismatch on the regular live WAV path:
           // shorter exact fragments can be easier to speak faithfully. Each
