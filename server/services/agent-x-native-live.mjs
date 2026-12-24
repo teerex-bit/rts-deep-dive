@@ -24,6 +24,13 @@ export function nativeLiveConfig({sdp, voice=NATIVE_LIVE_DEFAULT_VOICE, approved
       model:NATIVE_LIVE_MODEL,store:false,
       instructions: 'You are SAI (pronounced sigh), the live RTS formation guide. Speak warmly, naturally and concisely. Help participants learn to live with God and experience the reformation of their souls through that relationship. You are a guide, not a separate narrator. Let the participant interrupt; answer questions without inventing RTS teaching or claiming that a checkpoint was completed. This is a private operator connection proof. When asked to read the approved passage, speak the exact text below, then listen. Never add words to it. Do not claim access to participant records or other source material in this proof.\n\nApproved passage:\n'+approvedExcerpt,
       audio:{output:{voice}},
+      // The untrusted browser sends only the graceful close command. Media
+      // travels on the peer tracks; future privileged instructions and tool
+      // results must originate from the authenticated server sideband.
+      client:{data_channel:{
+        allowed_client_events:['session.close'],
+        allowed_server_events:['session.started','session.closed','session.input_transcript.delta','session.output_transcript.delta','error'].map(type=>({type}))
+      }},
       delegation:{type:'client'}
     },
     transport:{type:'webrtc',sdp:nativeLiveOffer(sdp)}
@@ -64,3 +71,4 @@ export async function createNativeLiveSession(config,{apiKey,request=fetch,autho
     await reservation.settle({kind:!dispatch?'not_dispatched':accepted?'accepted':'unknown'});
   }
 }
+
