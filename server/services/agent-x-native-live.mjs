@@ -1,0 +1,66 @@
+// Candidate: native SAI over GPT-Live WebRTC. Never import this module into a browser.
+// This is only the initial brief operator proof; it does not move checkpoints,
+// return Vault snapshots, or permit participant history writes.
+export const NATIVE_LIVE_MODEL = 'gpt-live-1.1';
+export const NATIVE_LIVE_DEFAULT_VOICE = 'vesper';
+export const NATIVE_LIVE_MAX_SDP = 65536;
+export const NATIVE_LIVE_VOICES = Object.freeze(['gleam','vesper','stone','meridian','halo','willow']);
+export function nativeLiveOffer(sdp) {
+  if (typeof sdp !== 'string' || sdp.length > NATIVE_LIVE_MAX_SDP || !/^v=0\r?\n/.test(sdp) ||
+      !/^m=audio\s/m.test(sdp) || !/^m=application\s/m.test(sdp) || /^m=video\s/m.test(sdp)) {
+    throw Error('Invalid audio-only WebRTC offer');
+  }
+  return sdp;
+}
+export function nativeLiveConfig({sdp, voice=NATIVE_LIVE_DEFAULT_VOICE, approvedExcerpt}) {
+  if (!NATIVE_LIVE_VOICES.includes(voice)) throw Error('Unsupported Live voice');
+  if (typeof approvedExcerpt !== 'string' || !approvedExcerpt.trim() || approvedExcerpt.length > 500 ||
+      /\[Guide only:/i.test(approvedExcerpt)) throw Error('Missing bounded approved excerpt');
+  // Only a deliberately speakable, version-pinned excerpt is included in
+  // this first operator test. The full governing Vault and user data are
+  // NOT included: automatic WebRTC startup echoes configuration to clients.
+  return {
+    session: {
+      model:NATIVE_LIVE_MODEL,store:false,
+      instructions: 'You are SAI (pronounced sigh), the live RTS formation guide. Speak warmly, naturally and concisely. Help participants learn to live with God and experience the reformation of their souls through that relationship. You are a guide, not a separate narrator. Let the participant interrupt; answer questions without inventing RTS teaching or claiming that a checkpoint was completed. This is a private operator connection proof. When asked to read the approved passage, speak the exact text below, then listen. Never add words to it. Do not claim access to participant records or other source material in this proof.\n\nApproved passage:\n'+approvedExcerpt,
+      audio:{output:{voice}},
+      delegation:{type:'client'}
+    },
+    transport:{type:'webrtc',sdp:nativeLiveOffer(sdp)}
+  };
+}
+export function nativeLiveAnswer(result) {
+  if (!result || typeof result.session?.id !== 'string' || !result.session.id ||
+      result.transport?.type !== 'webrtc' || typeof result.transport.sdp !== 'string' ||
+      !/^v=0\r?\n/.test(result.transport.sdp) || result.transport.sdp.length > NATIVE_LIVE_MAX_SDP) throw Error('Invalid Live answer');
+  // Whitelist only the connection answer; don't return model config, API key,
+  // provider error body, source snapshot, or arbitrary session metadata.
+  return {sessionId:result.session.id,sdp:result.transport.sdp};
+}
+export async function createNativeLiveSession(config,{apiKey,request=fetch,authorize,reserve,watchdog}) {
+  if (typeof authorize !== 'function' || typeof reserve !== 'function' ||
+      typeof watchdog !== 'function' || typeof apiKey !== 'string' || !apiKey ||
+      !await authorize()) throw Error('Native Live unavailable');
+  const payload=nativeLiveConfig(config);
+  const reservation=await reserve();
+  if (!reservation) throw Error('Native Live budget blocked');
+  let dispatch=false,accepted=false;
+  try {
+    if (!await authorize()) throw Error('Native Live authorization expired');
+    dispatch=true;
+    const response=await request('https://api.openai.com/v1/live/sessions',{
+      method:'POST',headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json'},
+      body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)
+    });
+    if (response.status!==201) throw Error('Native Live session rejected');
+    const answer=nativeLiveAnswer(await response.json());
+    // A trusted, independently enforced lifetime bound is mandatory BEFORE
+    // returning the peer answer. Client timers alone are not budget safety.
+    if (!await watchdog(answer.sessionId)) throw Error('Native Live cutoff not armed');
+    if (!await authorize()) throw Error('Native Live authorization expired');
+    accepted=true;
+    return answer;
+  } finally {
+    await reservation.settle({kind:!dispatch?'not_dispatched':accepted?'accepted':'unknown'});
+  }
+}
