@@ -3,16 +3,17 @@
 // maximum paid lifetime before returning a peer answer.
 export async function openNativeLive({peer,stream,audio,exchange,onEvent=()=>{},setTimer=setTimeout,clearTimer=clearTimeout,deadlineMs=60000}){
   if(!peer||!stream||!audio||typeof exchange!=='function')throw Error('Missing browser audio transport');
-  let ended=false,ready=false,timer,drain,channel;
+  let ended=false,ready=false,closing=false,confirmed=false,timer,drain,channel;
   const cleanup=()=>{
     if(ended)return;ended=true;clearTimer(timer);clearTimer(drain);
+    if(!confirmed)onEvent({type:'session.unconfirmed'});
     for(const t of stream.getTracks())t.stop();
     try{channel?.close()}catch{}
     try{peer.close()}catch{}
     audio.srcObject=null;
   };
   const close=()=>{
-    if(ended)return;
+    if(ended||closing)return;closing=true;
     if(ready&&channel?.readyState==='open'){
       try{channel.send(JSON.stringify({type:'session.close'}));drain=setTimer(cleanup,3000);return;}catch{}
     }
@@ -28,10 +29,10 @@ export async function openNativeLive({peer,stream,audio,exchange,onEvent=()=>{},
       if(e.type==='session.started')ready=true;
       // Expose only status and transcripts, not echoed startup instructions.
       if(e.type==='session.started')onEvent({type:e.type});
-      else if(e.type==='session.closed'){onEvent({type:e.type,reason:e.reason});cleanup();}
+      else if(e.type==='session.closed'){confirmed=true;onEvent({type:e.type,reason:e.reason});cleanup();}
       else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta'){
         if(typeof e.delta==='string')onEvent({type:e.type,delta:e.delta});
-      }else if(e.type==='error'){onEvent({type:'error'});cleanup();}
+      }else if(e.type==='error'){confirmed=true;onEvent({type:'error'});cleanup();}
     });
     channel.addEventListener('close',cleanup);
     peer.addEventListener('connectionstatechange',()=>{if(['failed','closed'].includes(peer.connectionState))cleanup()});
@@ -50,3 +51,4 @@ export async function openNativeLive({peer,stream,audio,exchange,onEvent=()=>{},
     return {close,get ready(){return ready&&!ended}};
   }catch(error){cleanup();throw error;}
 }
+
