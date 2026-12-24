@@ -5,12 +5,13 @@ export function createPrivateVoiceSocket({
   origin=window.location.origin, candidate='baseline', connect=url=>new WebSocket(url),
   setTimer=(fn,ms)=>setTimeout(fn,ms), clearTimer=id=>clearTimeout(id),
   decode=base64=>Uint8Array.from(atob(base64),c=>c.charCodeAt(0)),
-  onDisconnect=()=>{}, timeoutMs=90000
+  onDisconnect=()=>{}, demoTrace=false, timeoutMs=90000
 }={}){
   if(candidate!=='baseline'&&candidate!=='stone')throw new Error('Unknown private voice candidate.');
   const endpoint=new URL(candidate==='stone'?'/api/agent-x/private/voice-stone':'/api/agent-x/private/voice',origin);
   if(endpoint.protocol!=='https:'||endpoint.origin!==origin)throw new Error('Private voice requires a secure same-origin connection.');
   endpoint.protocol='wss:';
+  if(demoTrace===true)endpoint.searchParams.set('demo','1');
   let socket=null, dead=false, next=0, opening=null;
   const pending=new Map();
   const terminal=new Set(['authentication_required','accounting_error','restart_required','disabled','closed']);
@@ -101,3 +102,4 @@ export function createPrivateVoiceSocket({
     dispose:invalidate
   };
 }
+

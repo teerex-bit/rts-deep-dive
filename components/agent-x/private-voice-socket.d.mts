@@ -19,5 +19,7 @@ export function createPrivateVoiceSocket(options?:{
  clearTimer?:(id:unknown)=>void;
  decode?:(base64:string)=>Uint8Array;
  onDisconnect?:()=>void;
+ demoTrace?:boolean;
  timeoutMs?:number;
 }):PrivateVoiceSocket;
+

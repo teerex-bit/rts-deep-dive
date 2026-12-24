@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { traceVoiceConnection } from './agent-x-voice/demo-trace.mjs';
 import { upgradeWebSocket } from '@vercel/functions';
 import { authorizeVoiceUpgrade, attachPrivateVoiceSocket } from './agent-x-voice/private-voice-host.mjs';
 import { createAgentXVoiceConnection } from './agent-x-voice-connection';
@@ -20,7 +22,8 @@ export function createPrivateVoiceUpgradeHandler(deps:HostDependencies){
     };
     return upgradeWebSocket(ws=>{
       const connection=createAgentXVoiceConnection({...deps,authorizeActor});
-      attachPrivateVoiceSocket(ws,connection);
+      attachPrivateVoiceSocket(ws,new URL(request.url).searchParams.get('demo')==='1'?traceVoiceConnection(connection,{id:randomUUID()}):connection);
     },{maxPayload:80000});
   };
 }
+

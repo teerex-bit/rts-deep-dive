@@ -4,6 +4,7 @@ import { createPrivateVoiceSocket, type PrivateVoiceSocket } from './private-voi
 import { createBrowserVoicePlayback, type VoiceReply } from './voice-playback.mjs';
 import { createPrivateMicrophone, type PrivateMicrophone } from './private-microphone.mjs';
 import { createPrivateHandsFree, type PrivateHandsFree } from './private-handsfree.mjs';
+import type { DemoDetails } from './demo-browser-trace.mjs';
 import styles from './AgentXVoiceScreen.module.css';
 
 type Playback = ReturnType<typeof createBrowserVoicePlayback>;
@@ -28,7 +29,8 @@ export function AgentXVoiceScreen({
   makeHandsFree=createPrivateHandsFree,
   diagnosticUntil=0,
   returning=false,
-}: {makeSocket?:SocketFactory;makePlayback?:PlaybackFactory;makeMicrophone?:()=>PrivateMicrophone;transcribe?:Transcribe;handsFree?:boolean;makeHandsFree?:typeof createPrivateHandsFree;diagnosticUntil?:number;returning?:boolean}={}) {
+  onTrace,
+}: {makeSocket?:SocketFactory;makePlayback?:PlaybackFactory;makeMicrophone?:()=>PrivateMicrophone;transcribe?:Transcribe;handsFree?:boolean;makeHandsFree?:typeof createPrivateHandsFree;diagnosticUntil?:number;returning?:boolean;onTrace?:(event:string,details?:DemoDetails)=>void}={}) {
   const runtime=useRef<Runtime|null>(null);
   const diagnostic=Number.isFinite(diagnosticUntil)&&diagnosticUntil>Date.now()&&diagnosticUntil-Date.now()<=3_600_000;
   const evidence=useRef<{role:'guide'|'participant';at:number;text:string;wav?:string;outcome?:string;playedSeconds?:number}[]>([]);
@@ -40,7 +42,7 @@ export function AgentXVoiceScreen({
     if(evidenceBytes.current+bytes>100_000_000){setRecordingLimited(true);return;}
     evidenceBytes.current+=bytes;evidence.current.push(entry);setRecordedCount(evidence.current.length);
   }
-  function recordParticipant(text:string){if(diagnostic)addEvidence({role:'participant',at:Date.now(),text});}
+  function recordParticipant(text:string){onTrace?.('participant_reply',{text});if(diagnostic)addEvidence({role:'participant',at:Date.now(),text});}
   function exportEvidence(){
     const file=new Blob([JSON.stringify({mode:'private Awaken diagnostic; independent fidelity not verified; participant replies recorded as text',entries:evidence.current},null,2)],{type:'application/json'});
     const url=URL.createObjectURL(file);const link=document.createElement('a');link.href=url;link.download='SAI-Awaken-diagnostic-recording.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -52,6 +54,7 @@ export function AgentXVoiceScreen({
   const [completionReady,setCompletionReady]=useState(false);
   const [audioState,setAudioState]=useState<'idle'|'capturing'|'transcribing'>('idle');
   const [handsFreeReady,setHandsFreeReady]=useState(false);
+  useEffect(()=>{onTrace?.('ui_state',{phase,notice,audioState,handsFreeReady,completionReady});},[onTrace,phase,notice,audioState,handsFreeReady,completionReady]);
   function releaseMic(r:Runtime){r.acceptSpeech=false;r.pendingText=undefined;r.capture?.abort();r.capture=undefined;r.handsFree?.dispose();r.mic?.dispose();}
   function drop(r:Runtime){
     if(runtime.current!==r)return;
@@ -79,6 +82,7 @@ export function AgentXVoiceScreen({
   },[]);
   function fail(r:Runtime,kind:string){
     if(runtime.current!==r)return;
+    onTrace?.('connection_failure',{kind});
     drop(r);
     setNotice(kind==='authentication_required'?'Sign in again to return to your session.':r.completing?'The connection ended before completion was confirmed. Return to check your saved progress.':'The live conversation ended. Return to the unfinished session at its authored beginning.');
     setPhase(kind==='authentication_required'?'reauth':'restart');
@@ -95,9 +99,11 @@ export function AgentXVoiceScreen({
     r.busy=true;r.interrupted=false;setCompletionReady(false);setPhase('working');setNotice('');
     try{
       let reply=await request();
+      onTrace?.('turn_response',{kind:reply.kind});
       if(runtime.current!==r)return;
       if(!r.interrupted&&reply.kind==='ready'&&reply.turnId)reply=await r.playback.playTurn(reply.turnId);
       if(runtime.current!==r)return;
+      onTrace?.('turn_outcome',{kind:reply.kind,completionReady:reply.completionReady===true});
       if(restartKinds.has(reply.kind)){fail(r,reply.kind);return;}
       if(r.interrupted||reply.kind==='interrupted'||reply.kind==='interrupt_pending'){
         r.interrupted=true;return;
@@ -119,13 +125,16 @@ export function AgentXVoiceScreen({
   }
   async function start(enableContinuous=false){
     if(runtime.current)return;
+    onTrace?.('begin_conversation',{handsFree:enableContinuous});
     setPhase('opening');setNotice('');setFrame({text:'',speaking:false});
     let r:Runtime|undefined;
     try{
       const socket=makeSocket({onDisconnect:()=>{if(r)fail(r,'restart_required');}});
       let playback:Playback;
-      try{playback=makePlayback({transport:socket,onFrame:next=>{if(r&&runtime.current===r)setFrame(next);},onRecordedClip:diagnostic?({clip,outcome,playedSeconds})=>{
+      try{playback=makePlayback({transport:socket,onFrame:next=>{if(r&&runtime.current===r){setFrame(next);if(next.speaking)onTrace?.('guide_playing',{text:next.text});}},onRecordedClip:diagnostic||onTrace?({clip,outcome,playedSeconds})=>{
         if(!r)return;
+        onTrace?.('guide_clip',{text:clip.text,index:clip.index,turnId:clip.turnId,outcome,playedSeconds});
+        if(!diagnostic)return;
         if(evidenceBytes.current+clip.bytes.length>100_000_000){setRecordingLimited(true);return;}
         let binary='';for(let i=0;i<clip.bytes.length;i+=8192)binary+=String.fromCharCode(...clip.bytes.subarray(i,i+8192));
         addEvidence({role:'guide',at:Date.now(),text:clip.text,wav:btoa(binary),outcome,playedSeconds},clip.bytes.length);
@@ -160,6 +169,7 @@ export function AgentXVoiceScreen({
         handsFreeStart=bound.handsFree.start();
       }
       const opened=await socket.open(true);
+      onTrace?.('session_open',{kind:opened.kind,sessionKey:opened.sessionKey,mode:opened.mode});
       if(runtime.current!==r)return;
       if(opened.kind!=='ready'){
         if(opened.kind==='practice_pending'||opened.kind==='complete'){
@@ -188,6 +198,7 @@ export function AgentXVoiceScreen({
   async function hold(){
     const r=runtime.current;
     if(!r||r.stopping||r.completing||!r.busy)return;
+    onTrace?.('pause_requested');
     r.interrupted=true;r.stopping=true;setPhase('stopping');
     try{
       const reply=await r.playback.interrupt();
@@ -235,6 +246,7 @@ export function AgentXVoiceScreen({
     const capture=new AbortController();r.capture=capture;
     const valid=()=>runtime.current===r&&r.capture===capture&&!capture.signal.aborted;
     const clear=()=>{if(valid()){r.capture=undefined;setAudioState('idle');}};
+    onTrace?.('microphone_requested');
     setAudioState('capturing');setNotice('');
     try{
       const result=await r.mic.start();
@@ -251,13 +263,15 @@ export function AgentXVoiceScreen({
     }catch{if(valid()){clear();setNotice('Speech input is unavailable. Try again or type your reply.');}}
   }
   function cancelRecording(){const r=runtime.current;if(!r?.capture)return;r.capture.abort();r.capture=undefined;r.mic?.cancel();r.handsFree?.enable();setAudioState('idle');settle(r);}
-  function resume(){const r=runtime.current;if(r&&!r.busy&&!r.stopping&&!r.capture)void turn(r,()=>r.socket.resume());}
+  function resume(){const r=runtime.current;if(r&&!r.busy&&!r.stopping&&!r.capture){onTrace?.('resume_requested');void turn(r,()=>r.socket.resume());}}
   async function complete(){
     const r=runtime.current;
     if(!r||!completionReady||r.busy||r.stopping||r.capture||r.pendingText)return;
+    onTrace?.('complete_requested');
     const acceptSpeech=r.acceptSpeech;r.acceptSpeech=false;r.busy=true;r.completing=true;setPhase('working');setNotice('Saving session completion…');
     try{
       const reply=await r.socket.complete();
+      onTrace?.('complete_outcome',{kind:reply.kind});
       if(runtime.current!==r)return;
       if(reply.kind==='session_completed'){
         drop(r);setNotice('Session completed and saved. Return when you are ready.');setPhase('restart');return;
@@ -269,6 +283,7 @@ export function AgentXVoiceScreen({
   }
   function end(){
     const r=runtime.current;if(!r)return;
+    onTrace?.('end_conversation');
     drop(r);setNotice('The unfinished session will restart at its authored beginning when you return.');setPhase('restart');
   }
   const active=['working','listening','stopping','paused'].includes(phase);
@@ -278,7 +293,7 @@ export function AgentXVoiceScreen({
     <header><h1>SAI-RTS Formation Guide</h1></header>
     {(diagnostic||recordedCount>0)&&<aside><p>Private diagnostic recording: Stone clips are not independently verified. Participant replies are saved as text in this browser only.</p>{recordingLimited&&<p role="status">Recording size limit reached; some clips were not saved.</p>}<button type="button" disabled={!recordedCount} onClick={exportEvidence}>Download diagnostic recording ({recordedCount} entries)</button></aside>}
     {phase==='consent'&&<p>{returning?'Welcome back.':'Welcome.'} SAI is your live AI guide through the Reforming the Soul Formation curriculum. The curriculum is human-authored and fixed; SAI does not generate or change it. You may speak up, ask questions or pause at any time. By beginning, you agree that RTS saves your session progress and relevant discoveries in your own words so SAI can build on them when you return. The app does not save a full conversation transcript. You may choose not to share personal information.</p>}
-    {['consent','restart'].includes(phase)&&handsFree&&<p>You may choose hands-free mode. It keeps the microphone active during this private conversation, detects speech, and sends utterances for transcription to SAI. Stone never receives microphone audio. End the conversation to turn the microphone off.</p>}
+    {['consent','restart'].includes(phase)&&handsFree&&<p>You may choose hands-free mode. It keeps the microphone active during this private conversation, detects speech, and sends utterances for transcription to SAI. The voice renderer never receives microphone audio. End the conversation to turn the microphone off.</p>}
     {notice&&<p role="status">{notice}</p>}
     {['consent','restart','practice'].includes(phase)&&<>
       {handsFree&&phase!=='practice'&&<button className="button" onClick={()=>void start(true)}>{phase==='consent'&&!returning?'Begin hands-free conversation':'Return hands-free'}</button>}
@@ -292,7 +307,7 @@ export function AgentXVoiceScreen({
         <p role="status" className={styles.status}>{status}</p>
         <p className={styles.paragraph} aria-label="Current guide paragraph" aria-live="polite">{frame.text}</p>
       </div>
-      {handsFreeReady?<><p className={styles.fallback}>Hands-free microphone is on for this private session. Speak to interrupt or reply. Stone receives only SAI’s chosen words.</p>
+      {handsFreeReady?<><p className={styles.fallback}>Hands-free microphone is on for this private session. Speak to interrupt or reply. The voice renderer receives only SAI’s chosen words.</p>
         {audioState==='capturing'&&<p role="status">Listening to your reply…</p>}
         {audioState==='transcribing'&&<p role="status">Recognizing your reply…</p>}
         {audioState!=='idle'&&<button type="button" onClick={cancelRecording}>Cancel reply</button>}
@@ -319,5 +334,6 @@ export function AgentXVoiceScreen({
     </>}
   </section>;
 }
+
 
 

@@ -41,6 +41,9 @@ function sessionCookie(request: NextRequest, value: string) {
   };
 }
 
+function logPrivateAuth(event:'sign_in'|'sign_out',outcome:'success'|'failed'){
+  if(process.env.VERCEL_ENV==='preview'&&privateStoneDestination())console.info('SAI_DEMO_AUTH',JSON.stringify({event,outcome,at:Date.now()}));
+}
 function complete(request: NextRequest, path: string, sessionValue?: string) {
   const response = request.headers.get('accept')?.includes('application/json')
     ? new NextResponse(null, { status: 204, headers: { 'x-rts-next': path } })
@@ -74,16 +77,18 @@ export async function POST(request: NextRequest) {
   const action = request.nextUrl.searchParams.get('action');
   const auth = createServerClient(request.cookies).auth;
   if (action === 'sign-out') {
-    await auth.signOut();
+    try{await auth.signOut();}catch(error){logPrivateAuth('sign_out','failed');throw error;}
+    logPrivateAuth('sign_out','success');
     const response = complete(request, '/sign-in');
     response.cookies.delete(AUTH_SESSION_COOKIE);
     return response;
   }
 
   const input = await credentials(request);
-  if (!input.email || !input.password) return complete(request, '/sign-in?error=auth');
+  if (!input.email || !input.password) {if(action==='sign-in')logPrivateAuth('sign_in','failed');return complete(request, '/sign-in?error=auth');}
   if (action === 'sign-in') {
     const session = await auth.signInWithPassword(input);
+    logPrivateAuth('sign_in',session?'success':'failed');
     return session
       ? complete(request, destination(request), serializeSession(session))
       : complete(request, '/sign-in?error=auth');
@@ -112,3 +117,4 @@ export async function POST(request: NextRequest) {
   }
   return new NextResponse(null, { status: 405 });
 }
+

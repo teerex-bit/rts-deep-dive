@@ -1,0 +1,1 @@
+export function traceVoiceConnection<T extends {receive(raw:string):Promise<Record<string,unknown>>;dispose():void}>(connection:T,options:{id:string;log?:(event:Record<string,unknown>)=>void;now?:()=>number}):{receive(raw:string):Promise<Record<string,unknown>>;dispose():void};
