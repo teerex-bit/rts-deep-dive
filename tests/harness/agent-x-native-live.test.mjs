@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {nativeLiveConfig,nativeLiveAnswer,createNativeLiveSession,NATIVE_LIVE_MODEL} from '../../server/services/agent-x-native-live.mjs';
+const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+const sample={sdp:offer,approvedExcerpt:'This is a test of the approved passage.'};
+test('direct audio WebRTC, native SAI identity, Vesper and no stored conversation',()=>{
+ const r=nativeLiveConfig(sample);assert.equal(r.session.model,NATIVE_LIVE_MODEL);assert.equal(r.session.audio.output.voice,'vesper');assert.equal(r.session.store,false);assert.match(r.session.instructions,/You are SAI/);assert.equal(r.transport.type,'webrtc');assert.equal(r.transport.sdp,offer);
+});
+test('voice can be changed at session creation; invalid voice and video blocked',()=>{
+ assert.equal(nativeLiveConfig({...sample,voice:'meridian'}).session.audio.output.voice,'meridian');assert.throws(()=>nativeLiveConfig({...sample,voice:'unknown'}));assert.throws(()=>nativeLiveConfig({...sample,sdp:offer+'m=video 9 UDP/TLS/RTP/SAVPF 96\r\n'}));
+});
+test('client response filters provider metadata',()=>{
+ assert.deepEqual(nativeLiveAnswer({session:{id:'live_test',instructions:'secret'},transport:{type:'webrtc',sdp:offer},apiKey:'private'}),{sessionId:'live_test',sdp:offer});assert.throws(()=>nativeLiveAnswer({session:{id:'live_test'},transport:{type:'webrtc',sdp:'invalid'}}));
+});
+function fakeDeps(overrides={}){
+ let calls=[],settled=[];
+ return {calls,settled,apiKey:'TEST_ONLY',authorize:async()=>true,reserve:async()=>({settle:async r=>settled.push(r.kind)}),watchdog:async id=>{calls.push(['watchdog',id]);return true},request:async(url,init)=>{calls.push(['post',url,JSON.parse(init.body)]);return {status:201,json:async()=>({session:{id:'live_test'},transport:{type:'webrtc',sdp:offer}})}},...overrides};
+}
+test('single POST to direct Live API, server cutoff before response, no speech renderer',async()=>{
+ const deps=fakeDeps();assert.deepEqual(await createNativeLiveSession(sample,deps),{sessionId:'live_test',sdp:offer});assert.equal(deps.calls.length,2);assert.equal(deps.calls[0][1],'https://api.openai.com/v1/live/sessions');assert.equal(deps.calls[0][2].session.model,'gpt-live-1.1');assert.deepEqual(deps.calls[1],['watchdog','live_test']);assert.deepEqual(deps.settled,['accepted']);
+});
+test('rejects unauthorized, no budget, or no trusted cutoff without a dispatch',async()=>{
+ for(const extra of [{authorize:async()=>false},{reserve:async()=>null},{watchdog:undefined}]){
+   const deps=fakeDeps(extra);await assert.rejects(createNativeLiveSession(sample,deps));assert.equal(deps.calls.length,0);
+ }
+});
+test('cutoff failure never returns answer; uncertain dispatch accounted',async()=>{
+ const deps=fakeDeps({watchdog:async()=>false});await assert.rejects(createNativeLiveSession(sample,deps));assert.deepEqual(deps.settled,['unknown']);
+});
+import {openNativeLive} from '../../server/services/agent-x-native-live-client.mjs';
+test('browser uses one peer and event channel, direct media and graceful close',async()=>{
+ let events={},channelEvents={},actions=[],stopped=0,timerId=0;
+ const channel={readyState:'open',addEventListener:(k,f)=>channelEvents[k]=f,send:d=>actions.push(JSON.parse(d)),close:()=>{}};
+ const peer={iceGatheringState:'complete',localDescription:{sdp:offer},addTrack:()=>actions.push('mic'),addEventListener:(k,f)=>events[k]=f,createDataChannel:n=>{assert.equal(n,'oai-events');return channel},createOffer:async()=>({sdp:offer}),setLocalDescription:async()=>{},setRemoteDescription:async d=>actions.push(d),close:()=>actions.push('peer closed')};
+ const track={stop:()=>stopped++};const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};const audio={srcObject:null};const seen=[];
+ const session=await openNativeLive({peer,stream,audio,exchange:async s=>{assert.equal(s,offer);return {sdp:offer}},onEvent:e=>seen.push(e),setTimer:()=>++timerId,clearTimer:()=>{}});
+ assert.deepEqual(actions,['mic',{type:'answer',sdp:offer}]); assert.equal(session.ready,false);
+ channelEvents.message({data:JSON.stringify({type:'session.started',session:{instructions:'secret'}})});
+ assert.equal(session.ready,true);assert.deepEqual(seen,[{type:'session.started'}]);
+ const incoming={};events.track({streams:[incoming]});assert.equal(audio.srcObject,incoming);
+ session.close();assert.deepEqual(actions.at(-1),{type:'session.close'});
+ channelEvents.message({data:JSON.stringify({type:'session.closed',reason:'close_requested'})});assert.equal(stopped,1);assert.equal(audio.srcObject,null);
+});
