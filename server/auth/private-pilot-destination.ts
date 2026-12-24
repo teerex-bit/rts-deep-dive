@@ -6,3 +6,13 @@ export function privateStoneDestination(env: NodeJS.ProcessEnv = process.env) {
     && env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/$/, '') === 'https://lceftebcoodtjvswxmfs.supabase.co'
     ? '/sai/stone' : null;
 }
+
+// Preserve only explicitly approved private pilot return paths. Native Live is
+// feature-gated and pinned to the same canonical origin as its protected API.
+export function privatePilotReturnDestination(candidate:string|null, origin:string, env:NodeJS.ProcessEnv=process.env) {
+  const fallback=privateStoneDestination(env);
+  if (!fallback) return null;
+  if (candidate === '/sai/native-live' && env.RTS_AGENT_X_NATIVE_LIVE_ENABLED === '1' && origin === env.RTS_AGENT_X_PRIVATE_ORIGIN) return candidate;
+  if (candidate === '/sai' || candidate === '/sai/live' || candidate === '/sai/stone') return candidate;
+  return fallback;
+}
