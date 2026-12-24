@@ -41,3 +41,10 @@ test('browser uses one peer and event channel, direct media and graceful close',
  session.close();assert.deepEqual(actions.at(-1),{type:'session.close'});
  channelEvents.message({data:JSON.stringify({type:'session.closed',reason:'close_requested'})});assert.equal(stopped,1);assert.equal(audio.srcObject,null);
 });
+
+
+test('untrusted browser cannot send instruction, delegation, or session mutation events',()=>{
+ const {session}=nativeLiveConfig(sample);
+ assert.deepEqual(session.client.data_channel.allowed_client_events,['session.close']);
+ assert.deepEqual(session.client.data_channel.allowed_server_events.map(x=>x.type),['session.started','session.closed','session.input_transcript.delta','session.output_transcript.delta','error']);
+});
