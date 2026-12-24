@@ -38,19 +38,22 @@ function captureFailureStage(error:unknown):string{
 const failure=(stage:string,status?:number)=>{
   // Fixed stage labels only; never log guide passages, transcripts, or credentials.
   console.warn('SAI Stone voice render failed:',stage,status??'');
-  return {kind:'provider_error' as const};
+  // Only wording failures can merit a separately reserved replay. Network,
+  // provider rejection, safety and accounting failures are not retried here.
+  return {kind:'provider_error' as const,retryable:['live_capture_timeout_mismatch','live_capture_transcript_mismatch','verification_word_mismatch'].includes(stage)};
 };
 export function createLiveStoneRenderer(apiKey:string,fetcher:typeof fetch=fetch):VoiceDependencies['renderer']{
   const diagnosticUntil=diagnosticDeadline();
   return {diagnosticUntil,async render(text){
     if(process.env.VERCEL_ENV!=='preview'||process.env.RTS_AGENT_X_GPT_LIVE_ENABLED!=='1'||!apiKey||!text.trim()||text.length>300)return {kind:'provider_error'};
     let stage='live_capture';
+    const diagnostic=diagnosticUntil>0&&diagnosticDeadline()===diagnosticUntil;
     try{
-      // In this founder-authorized recording only, the presence of speech captions
-      // is a capture-start signal, not a wording comparison. Wait longer for an
-      // unverified quiet tail; keep all capture/close/byte and safety bounds.
-      const diagnostic=diagnosticUntil>0&&diagnosticDeadline()===diagnosticUntil;
-      const wav=await captureStoneSpeech(text,{voice:diagnostic?STONE_VOICE:configuredLiveGuideVoice(),connect:()=>connectLiveProvider(apiKey),match:diagnostic?diagnosticSpeechStarted:sameSpokenWords,...(diagnostic?{tailMs:3000,timeoutMs:50000}:{})});
+      // Preserve the already-tested exact-caption fast path. If the captions
+      // disagree after actual speech has finished, a longer quiet tail may
+      // return a candidate to the independent WAV transcription gate below.
+      // The separate historical diagnostic keeps its original capture behavior.
+      const wav=await captureStoneSpeech(text,{voice:diagnostic?STONE_VOICE:configuredLiveGuideVoice(),connect:()=>connectLiveProvider(apiKey),match:diagnostic?diagnosticSpeechStarted:sameSpokenWords,...(diagnostic?{tailMs:3000,timeoutMs:50000}:{mismatchTailMs:4000})});
       stage='verification_prepare';
       const bytes=new Uint8Array(wav);
       if(diagnostic){
@@ -70,6 +73,6 @@ export function createLiveStoneRenderer(apiKey:string,fetcher:typeof fetch=fetch
       if(typeof result.text!=='string')return failure('verification_format');
       if(!sameSpokenWords(text,result.text))return failure('verification_word_mismatch');
       return {kind:'success',verified:true,transcript:text,bytes,usage:{inputCharacters:text.length,outputBytes:bytes.length}};
-    }catch(error){return failure(stage==='live_capture'?captureFailureStage(error):stage);}
+    }catch(error){const failed=failure(stage==='live_capture'?captureFailureStage(error):stage);return diagnostic?{kind:'provider_error'}:failed;}
   }};
 }

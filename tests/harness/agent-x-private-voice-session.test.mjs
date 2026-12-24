@@ -171,3 +171,35 @@ test('explicit private diagnostic only plays unverified captured audio inside it
     assert.equal((await s.render({turnId:'t1',index:0})).kind,expected);
   }
 });
+
+test('retryable voice mismatch receives exactly one separately reserved and settled retry',async()=>{
+  const events=[];let attempts=0;
+  const f=fixture({
+    budget:{async reserve(){events.push('reserve');return{async settle(x){events.push(x.kind)}}}},
+    renderer:{async render(text){events.push('render');return ++attempts===1?{kind:'provider_error',retryable:true}:{kind:'success',verified:true,transcript:text,bytes:Uint8Array.from([1]),usage:{x:1}}}}
+  });
+  const s=await ready(f);await s.begin('open');
+  const clip=await s.render({turnId:'t1',index:0});assert.equal(clip.kind,'audio');
+  assert.deepEqual(events,['reserve','render','provider_error','reserve','render','success']);
+  assert.equal((await s.acknowledge({turnId:'t1',index:0})).kind,'acknowledged');
+});
+test('repeated wording failure exhausts one retry, never delivers or acknowledges the failed clip',async()=>{
+  let attempts=0;const f=fixture({renderer:{async render(){attempts++;return {kind:'provider_error',retryable:true};}}});
+  const s=await ready(f);await s.begin('open');assert.equal((await s.render({turnId:'t1',index:0})).kind,'voice_unavailable');
+  assert.equal(attempts,2);assert.equal(f.counts().reservations,2);assert.equal(f.counts().settlements,2);assert.equal(f.commits[0].delivery.deliveredText,'');
+});
+test('retry does not dispatch without another budget reservation',async()=>{
+  let attempts=0,reserved=0;const settlement=[];
+  const f=fixture({budget:{async reserve(){return ++reserved===1?{async settle(x){settlement.push(x.kind)}}:null}},renderer:{async render(){attempts++;return {kind:'provider_error',retryable:true};}}});
+  const s=await ready(f);await s.begin('open');assert.equal((await s.render({turnId:'t1',index:0})).kind,'budget_blocked');
+  assert.equal(attempts,1);assert.equal(reserved,2);assert.deepEqual(settlement,['provider_error']);
+  assert.equal((await s.interrupt()).kind,'interrupted');assert.equal(f.commits[0].delivery.deliveredText,'');
+});
+test('participant interrupt during second reservation prevents the retry dispatch',async()=>{
+  let attempts=0,reserved=0,release;const settlement=[];
+  const f=fixture({budget:{async reserve(){if(++reserved===2)await new Promise(r=>release=r);return {async settle(x){settlement.push(x.kind)}}}},renderer:{async render(){attempts++;return {kind:'provider_error',retryable:true};}}});
+  const s=await ready(f);await s.begin('open');const pending=s.render({turnId:'t1',index:0});
+  while(!release)await new Promise(r=>setImmediate(r));
+  assert.equal((await s.interrupt()).kind,'interrupt_pending');release();
+  assert.equal((await pending).kind,'interrupted');assert.equal(attempts,1);assert.deepEqual(settlement,['provider_error','not_dispatched']);assert.equal(f.commits[0].delivery.deliveredText,'');
+});

@@ -14,13 +14,14 @@ export function pcmWav(parts){
   if(data.length<2||data.length%2||data.length>1_700_000)throw Error('Invalid PCM.');
   const wav=Buffer.alloc(44+data.length);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVE',8);wav.write('fmt ',12);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(24000,24);wav.writeUInt32LE(48000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(data.length,40);data.copy(wav,44);return wav;
 }
-// The Live API has no audio-done event. Capture until its transcript matches,
-// wait for a bounded quiet tail in the audio stream, then close. The independent transcription gate in
-// the renderer is authoritative for the actual captured WAV, not this match.
-export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=1500,voice=STONE_VOICE,setTimer=setTimeout,clearTimer=clearTimeout}){
+// The Live API has no audio-done event. Keep the exact-caption fast path.
+// The verified renderer alone may opt into a longer quiet-tail fallback for
+// mismatched captions, so independent transcription can judge the actual WAV.
+// This returns a capture candidate, never authorization to play it.
+export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=1500,mismatchTailMs=0,voice=STONE_VOICE,setTimer=setTimeout,clearTimer=clearTimeout}){
   if(typeof text!=='string'||!text.trim()||text.length>300) return Promise.reject(Error('Invalid text.'));
   return new Promise((resolve,reject)=>{
-    let socket,deadline,tail,drain,silenceTimer,finished=false,closing=false,started=false,transcript='',total=0;
+    let socket,deadline,tail,tailDelay,drain,silenceTimer,finished=false,closing=false,started=false,transcript='',total=0,heardSignal=false,closingMismatch=false;
     // A Live session needs an ongoing input stream even with no caller speaking.
     // Send 100 ms of raw mono PCM16 silence at the negotiated 24 kHz.
     const silentFrame=Buffer.alloc(4800).toString('base64');
@@ -29,7 +30,7 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
       if(finished)return;finished=true;clearTimer(deadline);clearTimer(tail);clearTimer(drain);clearTimer(silenceTimer);
       try{socket?.terminate();}catch{}
       if(error){reject(error);return;}
-      try{if(!match(text,transcript))throw Error('Transcript mismatch');resolve(pcmWav(parts));}catch(e){reject(e);}
+      try{if(!match(text,transcript)&&!closingMismatch)throw Error('Transcript mismatch');resolve(pcmWav(parts));}catch(e){reject(e);}
     }
     function feedSilence(){
       if(finished||closing||!started)return;
@@ -47,20 +48,23 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
       for(let i=0;i<pcm.length;i+=2)if(Math.abs(pcm.readInt16LE(i))>32)return true;
       return false;
     }
-    // Close only after matched text AND a full quiet tail since the last
-    // non-quiet audio or meaningful transcript event. If the transcript
-    // stops matching, invalidate the timer. Quiet frames alone never
-    // restart a running timer.
+    // Preserve the existing exact-caption tail. Only a caller that will
+    // independently verify the actual audio can opt into a longer fallback.
+    // It needs both non-silent PCM and nonempty captions, and a complete
+    // uninterrupted quiet period; while speech continues the timer resets.
     function armQuietTail(activity){
-      if(finished||closing||!total||!match(text,transcript)){
-        clearTimer(tail);tail=undefined;return;
+      const exact=match(text,transcript);
+      const delay=exact?tailMs:mismatchTailMs>tailMs&&heardSignal&&transcript.trim()?mismatchTailMs:undefined;
+      if(finished||closing||!total||delay===undefined){
+        clearTimer(tail);tail=undefined;tailDelay=undefined;return;
       }
-      if(activity||tail===undefined){
-        clearTimer(tail);tail=setTimer(close,tailMs);
+      if(activity||tail===undefined||tailDelay!==delay){
+        clearTimer(tail);tailDelay=delay;tail=setTimer(()=>close(!match(text,transcript)),delay);
       }
     }
-    function close(){
+    function close(mismatch){
       if(finished||closing)return;
+      closingMismatch=mismatch;
       closing=true;clearTimer(silenceTimer);clearTimer(tail);
       try{drain=setTimer(()=>finish(Error('Live close not acknowledged')),3000);socket.send(JSON.stringify({type:'session.close'}));}catch(e){finish(e);}
     }
@@ -90,7 +94,7 @@ export function captureStoneSpeech(text,{connect,match,timeoutMs=35000,tailMs=15
         if(typeof e.delta!=='string'||e.delta.length>150000)return finish(Error('Invalid audio frame'));
         const pcm=Buffer.from(e.delta,'base64');
         if(!pcm.length||pcm.length%2||total+pcm.length>1_700_000)return finish(Error('Audio bound'));
-        parts.push(pcm);total+=pcm.length;armQuietTail(containsSignal(pcm));
+        parts.push(pcm);total+=pcm.length;const signal=containsSignal(pcm);heardSignal||=signal;armQuietTail(signal);
       }else if(e.type==='session.output_transcript.delta'){
         if(typeof e.delta!=='string'||transcript.length+e.delta.length>2000)return finish(Error('Invalid transcript'));
         transcript+=e.delta;armQuietTail(e.delta.trim().length>0);

@@ -101,26 +101,29 @@ export async function openPrivateVoiceSession(input, deps) {
         if (cached) return {...cached, bytes: cached.bytes.slice()};
         rendering = true;
         try {
-        // Reserve for every new rendering before provider call; adapter owns concrete prices and cap.
-        const reservation = await deps.budget.reserve(identity,{turnId,index,inputCharacters:next.text.length});
-        if (!reservation) return result('budget_blocked');
-        // Recheck immediately before dispatch: reservation or an interrupt may have taken time.
-        const allowed = await valid();
-        if (!allowed || interrupted || current?.getResult().state !== 'playing') {
-          try { await reservation.settle({kind:'not_dispatched',usage:null}); }
-          catch { wipe(); return result('accounting_error'); }
-          if (!allowed) { wipe(); return result('authentication_required'); }
-          await flush(); return result('interrupted');
-        }
         let rendered;
-        try { rendered = await deps.renderer.render(next.text); }
-        catch { rendered = {kind:'provider_error',usage:null}; }
-        try { await reservation.settle({kind:rendered.kind,usage:rendered.usage??null}); }
-        catch { wipe(); return result('accounting_error'); }
-        if (!await valid()) { wipe(); return result('authentication_required'); }
-        if (interrupted || current?.getResult().state !== 'playing') {
-          await flush();
-          return result('interrupted');
+        // At most one retry for a renderer-declared word/caption mismatch.
+        // Every attempt must obtain its own existing budget reservation and
+        // settle it before another attempt. A pause or actor change stops retry.
+        for (let attempt=0;attempt<2;attempt++) {
+          const reservation = await deps.budget.reserve(identity,{turnId,index,inputCharacters:next.text.length});
+          if (!reservation) return result('budget_blocked');
+          const allowed = await valid();
+          if (!allowed || interrupted || current?.getResult().state !== 'playing') {
+            try { await reservation.settle({kind:'not_dispatched',usage:null}); }
+            catch { wipe(); return result('accounting_error'); }
+            if (!allowed) { wipe(); return result('authentication_required'); }
+            await flush(); return result('interrupted');
+          }
+          try { rendered = await deps.renderer.render(next.text); }
+          catch { rendered = {kind:'provider_error',usage:null}; }
+          try { await reservation.settle({kind:rendered.kind,usage:rendered.usage??null}); }
+          catch { wipe(); return result('accounting_error'); }
+          if (!await valid()) { wipe(); return result('authentication_required'); }
+          if (interrupted || current?.getResult().state !== 'playing') {
+            await flush(); return result('interrupted');
+          }
+          if (rendered.kind!=='provider_error'||rendered.retryable!==true)break;
         }
         // Default: independent actual-audio verification is mandatory. A private,
         // server-configured diagnostic window permits only explicitly marked captured audio.

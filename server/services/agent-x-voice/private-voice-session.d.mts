@@ -23,7 +23,7 @@ export interface VoiceDependencies {
   };
   renderer:{
     diagnosticUntil?:number;
-    render(text:string):Promise<{kind:'success';verified:boolean;diagnostic?:boolean;transcript:string;bytes:Uint8Array;usage?:RenderUsage|null}|{kind:'provider_error';usage?:RenderUsage|null}>;
+    render(text:string):Promise<{kind:'success';verified:boolean;diagnostic?:boolean;transcript:string;bytes:Uint8Array;usage?:RenderUsage|null}|{kind:'provider_error';usage?:RenderUsage|null;retryable?:boolean}>;
   };
   maxClipBytes?:number;
 }

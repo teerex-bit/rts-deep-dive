@@ -205,3 +205,38 @@ test('the prescribed Vesper speech command encloses passage as escaped data, not
  s.message({type:'session.output_transcript.delta',delta:'SAI <say> & test'});
  assert.equal((await out).toString('ascii',0,4),'RIFF');
 });
+
+test('verified fallback waits the longer quiet tail after mismatched captions and drains final audio',async()=>{
+  let now=0,nextId=0;
+  const timers=new Map();
+  const setTimer=(fn,delay)=>{const id=++nextId;timers.set(id,{fn,at:now+delay});return id;};
+  const clearTimer=id=>timers.delete(id);
+  const advance=ms=>{const until=now+ms;while(true){const next=[...timers.entries()].filter(([,x])=>x.at<=until).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;timers.delete(next[0]);now=next[1].at;next[1].fn();}now=until;};
+  const s=new MockSocket();
+  const p=captureStoneSpeech('Hello',{connect:()=>s,match,voice:'vesper',tailMs:10,mismatchTailMs:40,timeoutMs:200,setTimer,clearTimer});
+  s.emit('open');s.message({type:'session.started'});
+  const frame=bytes=>s.message({type:'session.output_audio.delta',delta:Buffer.from(bytes).toString('base64')});
+  frame([0,1]);s.message({type:'session.output_transcript.delta',delta:'Different'});
+  advance(25);frame([0,0]);assert.ok(!s.sent.some(e=>e.type==='session.close'));
+  frame([4,5]);advance(25);frame([0,0]);assert.ok(!s.sent.some(e=>e.type==='session.close'));
+  advance(15);const closeObserved=s.sent.some(e=>e.type==='session.close');
+  if(!closeObserved)advance(200);const wav=await p;
+  assert.ok(closeObserved);assert.deepEqual([...wav.subarray(44)],[0,1,0,0,4,5,0,0]);assert.ok(s.terminated);assert.equal(timers.size,0);
+});
+test('matching captions retain the ordinary fast path when optional mismatch fallback is enabled',async()=>{
+  const s=new MockSocket();
+  const p=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:0,mismatchTailMs:500,timeoutMs:100});
+  s.emit('open');s.message({type:'session.started'});
+  s.message({type:'session.output_audio.delta',delta:Buffer.from([0,1]).toString('base64')});
+  s.message({type:'session.output_transcript.delta',delta:'Hello'});
+  assert.deepEqual([...(await p).subarray(44)],[0,1]);assert.ok(s.terminated);
+});
+test('mismatch fallback refuses silence or absent captions, rather than inventing a speech candidate',async()=>{
+  for(const [pcm,caption,expected] of [[[0,0],'Wrong',/timeout: transcript mismatch/],[[0,1],'',/timeout: no transcript/]]){
+    const s=new MockSocket();
+    const p=captureStoneSpeech('Hello',{connect:()=>s,match,tailMs:1,mismatchTailMs:5,timeoutMs:25});
+    s.emit('open');s.message({type:'session.started'});s.message({type:'session.output_audio.delta',delta:Buffer.from(pcm).toString('base64')});
+    if(caption)s.message({type:'session.output_transcript.delta',delta:caption});
+    await assert.rejects(p,expected);assert.ok(!s.sent.some(e=>e.type==='session.close'));assert.ok(s.terminated);
+  }
+});
