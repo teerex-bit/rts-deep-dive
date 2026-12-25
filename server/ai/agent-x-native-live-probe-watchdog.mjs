@@ -25,17 +25,29 @@ export function readProbeClaim(token,secret,now=Date.now()){
   return claim;
  }catch{return null}
 }
-// Run as a tracked background operation; if a continuation fails, attempt
-// a trusted early close. Never exceed one function invocation's time limit.
-// This is a best-effort watchdog, not a provider-guaranteed billing cap.
+// Run as a tracked background operation; tolerate one transient renewal failure.
+// Each continuation request and provider close is bounded to 12 seconds by the caller.
+// 120s wait + 12s + 2s + 12s + 12s = 158s, below the 180s route limit.
+// The original authenticated deadline is never extended.
 export async function runProbeGuard(claim,{wait,continueGuard,close,now=Date.now,report=()=>{}}){
- const left=claim.deadline-now();
- if(left<=PROBE_STEP_MS){
+ const retryDelay=2000,requestBudget=12000;
+ const closeAtDeadline=async()=>{
+  const left=claim.deadline-now();
   if(left>0)await wait(left);
   try{await close(claim.sessionId);report('deadline_close_confirmed')}catch{report('deadline_close_unconfirmed')}
-  return;
- }
+ };
+ if(claim.deadline-now()<=PROBE_STEP_MS+requestBudget+retryDelay){await closeAtDeadline();return}
  await wait(PROBE_STEP_MS);
- try{if(await continueGuard())return}catch{}
+ for(let attempt=0;attempt<2;attempt++){
+  if(claim.deadline-now()<=requestBudget+retryDelay){await closeAtDeadline();return}
+  try{
+   if(await continueGuard()){report(attempt===0?'continuation_confirmed':'continuation_recovered');return}
+  }catch{}
+  if(attempt===0){
+   report('continuation_retry');
+   if(claim.deadline-now()<=requestBudget+retryDelay){await closeAtDeadline();return}
+   await wait(retryDelay);
+  }
+ }
  try{await close(claim.sessionId);report('early_close_confirmed')}catch{report('early_close_unconfirmed')}
 }
