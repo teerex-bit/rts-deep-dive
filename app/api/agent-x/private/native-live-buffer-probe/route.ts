@@ -8,6 +8,8 @@ import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-app
 import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
 import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
 import {formationPrefill} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
+import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
+import {recordingReachedClosing} from '../../../../../server/services/agent-x-native-completion.mjs';
 import {agentXSessions,type AgentXSessionKey} from '../../../../../domain/agent-x-sessions';
 import {walkthroughEmailAllowed} from '../../../../../server/services/agent-x-walkthrough-auth';
 import {nativeLiveConfig,nativeLiveAnswer,nativeLiveOffer} from '../../../../../server/services/agent-x-native-live.mjs';
@@ -21,14 +23,28 @@ const BRANCH='work/sai-buffer-probe-20261224';
 const route='/api/agent-x/private/native-live-buffer-probe';
 const respond=(body:object,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store'}});
 const secret=(config:PrivatePilotConfig,lane:string)=>createHmac('sha256',config.apiKey).update('rts-sai-probe:'+lane).digest('hex');
-async function readSession(config:PrivatePilotConfig,key:AgentXSessionKey){
- const snapshots=await loadAgentXPilotSources(config.database);
- const source=resolveApprovedAgentXSession(key,snapshots.sources);
+async function readSession(config:PrivatePilotConfig,key:AgentXSessionKey,raw?:string,participant=false){
+ const sources=raw??(await loadAgentXPilotSources(config.database)).sources;
+ const source=resolveApprovedAgentXSession(key,sources);
  const first=key==='awaken'?blocks(source.paragraphs)[0][0]:source.paragraphs.find(p=>p.trim());
  if(!first)throw Error('Approved Awaken unavailable');
  const commands=key==='awaken'?awakenPrefill(source.paragraphs):formationPrefill(key,source.paragraphs,source.practiceAfter);
  if(key==='awaken')commands[commands.length-1].content+=' Before a reflection, gently introduce it and give the participant room to answer.';
+ if(participant){
+  commands[commands.length-1].content=commands[commands.length-1].content.replace('This private walkthrough is a review, not completion of formation.','The application evaluates session completion only after the participant confirms.');
+  commands[commands.length-1].content+=' In this participant session, once the entire authored session and any ensuing participant conversation have concluded, invite the participant to confirm they are finished using the Finish session button. Do not offer it prematurely or require additional disclosure. Never claim progress is saved before the application confirms it. The application selects the next approved session and enforces any practice period.';
+  if(['see-yourself','see-god','become-first','become-second'].includes(key))commands[commands.length-1].content+=' On beginning after a practice break, briefly welcome the participant back and invite them to share what they noticed or ask questions, without requiring disclosure, before continuing the authored session.';
+ }
  return {first,commands};
+}
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+async function participantRecording(config:PrivatePilotConfig,actor:string,id:string){
+ const db=await config.database.connect();
+ try{
+  await db.query('begin');await db.query("select set_config('rts.recording_actor',$1,true)",[actor]);
+  const result=await db.query("select state,live_trace,next_seq from rts_agent_x.awaken_recordings where id=$1 and actor_id=$2 and kind='awaken' and live_trace is not null",[id,actor]);
+  await db.query('commit');return result.rows[0]??null;
+ }catch(e){await db.query('rollback').catch(()=>{});throw e}finally{db.release()}
 }
 async function closeSession(config:PrivatePilotConfig,id:string){
  await new Promise<void>((resolve,reject)=>{
@@ -150,25 +166,61 @@ export async function POST(req:Request){
  }
  const selected=agentXSessions.find(s=>s.key===b?.lesson);
  if(!selected)return respond({kind:'invalid_input'},400);
- const key=selected.key;
+ const key=selected.key,participant=b.participant===true;
+ let sources:string|undefined,clientSecret=secret(config,'client:'+key);
+ let participantState:Extract<Awaited<ReturnType<typeof openAgentXSession>>,{kind:'ready'}>|undefined;
+ let recordingId:string|undefined;
+ if(participant){
+  if(!['start','prefill','close','complete'].includes(b.action)||b.verification===true||typeof b.recordingId!=='string'||!uuid.test(b.recordingId))return respond({kind:'invalid_input'},400);
+  recordingId=b.recordingId;
+  try{
+   sources=(await loadAgentXPilotSources(config.database)).sources;
+   const deps={repository:config.repository,sources};
+   const inspected=await inspectAgentXSession(deps);
+   if(inspected.kind!=='ready'||inspected.actorId!==actor||inspected.source.sessionKey!==key)return respond({kind:'session_changed'},409);
+   const record=await participantRecording(config,actor,recordingId);
+   if(!record||record.state!=='recording')return respond({kind:'storage_unavailable'},409);
+   if(b.action==='start'){
+    const opened=await openAgentXSession(deps);
+    if(opened.kind!=='ready'||opened.actorId!==actor||opened.source.sessionKey!==key)return respond({kind:'session_changed'},409);
+    participantState=opened;
+   }else{
+    if(inspected.checkpoint?.state!=='active')return respond({kind:'session_changed'},409);
+    participantState={...inspected,checkpoint:inspected.checkpoint};
+   }
+   clientSecret=secret(config,'participant:'+key+':'+participantState.source.scriptVersion+':'+participantState.checkpoint.revision+':'+recordingId);
+   if(b.action==='complete'){
+    const claim=readProbeClaim(b.token,clientSecret);
+    if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
+    if(record.next_seq<1||!recordingReachedClosing(participantState.source,record.live_trace))return respond({kind:'not_ready'},409);
+    // Confirmation is explicitly initiated by the participant while the
+    // provider is live. A timeout or ordinary End conversation never saves.
+    try{await closeSession(config,claim.sessionId)}catch{return respond({kind:'close_unconfirmed'},503)}
+    if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
+    const current=participantState;
+    const saved=await config.repository.save(actor,{sessionKey:key,scriptVersion:current.source.scriptVersion,expectedRevision:current.checkpoint.revision,state:'completed'});
+    return saved?respond({kind:'session_completed'}):respond({kind:'session_changed'},409);
+   }
+  }catch{return respond({kind:'session_unavailable'},503)}
+ }
  if(b?.action==='prefill'){
-  const claim=readProbeClaim(b.token,secret(config,'client:'+key));
+  const claim=readProbeClaim(b.token,clientSecret);
   if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
   try{
-   const source=await readSession(config,key);
+   const source=await readSession(config,key,sources,participant);
    const result=await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:source.commands,timeoutMs:20000,maxCommands:32});
    console.info('SAI_AWAKEN_PREFILL',result.acknowledged,Math.round((Date.now()-claim.startedAt)/1000));
    return respond({kind:'acknowledged',count:result.acknowledged});
   }catch{return respond({kind:'lookup_unconfirmed'},503)}
  }
  if(b?.action==='close'){
-  const claim=readProbeClaim(b.token,secret(config,'client:'+key));
+  const claim=readProbeClaim(b.token,clientSecret);
   if(!claim||claim.actorId!==actor)return respond({kind:'forbidden'},403);
   try{await closeSession(config,claim.sessionId);return respond({kind:'closed'})}catch{return respond({kind:'close_unconfirmed'},503)}
  }
  if(b?.action!=='start')return respond({kind:'invalid_input'},400);
  let sdp:string,source:Awaited<ReturnType<typeof readSession>>;
- try{sdp=nativeLiveOffer(b.sdp);source=await readSession(config,key)}catch{return respond({kind:'source_unavailable'},503)}
+ try{sdp=nativeLiveOffer(b.sdp);source=await readSession(config,key,sources,participant)}catch{return respond({kind:'source_unavailable'},503)}
  const verification=b.verification===true;
  const reservation=randomUUID();
  const amount=verification?250000:1750000;
@@ -179,7 +231,8 @@ export async function POST(req:Request){
   if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
   const payload=nativeLiveConfig({sdp,voice:'gleam',approvedExcerpt:source.first.slice(0,500)});
   payload.session.instructions='You are SAI, pronounced sigh, the live RTS formation guide. This is a private spoken test of the selected RTS session with a real participant. Speak warmly and naturally. Wait for the complete approved session source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once ready, wait for the participant to ask to begin. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
-  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
+  if(participant)payload.session.instructions=payload.session.instructions.replace('This is a private spoken test of the selected RTS session with a real participant.','This is the participant’s private live Formation journey.').replace('Do not invent participant responses or claim participant progress has been saved.','Do not invent participant responses or claim participant progress has been saved. Invite the participant to finish only when the complete authored session and ensuing questions conclude.');
+  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:participantState?.mode==='welcome-back-and-restart'?'Welcome the participant back, say you are preparing their unfinished session, then listen. Do not begin before the protected source is ready.':'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
   dispatch=true;
   const r=await fetch('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
   if(r.status!==201)throw Error('provider start failed');
@@ -188,7 +241,7 @@ export async function POST(req:Request){
   if(verification)waitUntil(new Promise(resolve=>setTimeout(resolve,90000)).then(async()=>{try{await closeSession(config,a.sessionId);console.info('SAI_SHORT_VERIFICATION_CLOSE_CONFIRMED')}catch{console.info('SAI_SHORT_VERIFICATION_CLOSE_UNCONFIRMED')}}));
   else arm(config,claim,req);
   console.info('SAI_BUFFER_PROBE_STARTED',verification?'short':'full');
-  return respond({sdp:a.sdp,token:makeProbeClaim(claim,secret(config,'client:'+key)),durationMs:verification?75000:PROBE_DURATION_MS},201)
+  return respond({sdp:a.sdp,token:makeProbeClaim(claim,clientSecret),durationMs:verification?75000:PROBE_DURATION_MS},201)
  }catch{return respond({kind:'unavailable'},503)}
  finally{
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);

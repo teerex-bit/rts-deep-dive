@@ -14,9 +14,9 @@ type Dependencies = Readonly<{
   sources?: string;
   now?: () => number;
 }>;
-type Opening =
+export type Opening =
   | { kind: 'ready'; mode: 'begin' | 'welcome-back-and-restart'; source: Source; checkpoint: Checkpoint; actorId: string }
-  | { kind: 'practice_pending'; after: Source['sessionKey']; unlockAt: string | null }
+  | { kind: 'practice_pending'; after: Source['sessionKey']; unlockAt: string }
   | { kind: 'complete' }
   | { kind: 'conflict' };
 
@@ -30,10 +30,12 @@ export function configuredAgentXRepository(): AgentXSessionRepository {
   return agentXCheckpointRepository(sharedPool);
 }
 
+type Inspection = Exclude<Opening, {kind:'ready'} | {kind:'conflict'}> | { kind:'ready'; mode:'begin'|'welcome-back-and-restart'; source:Source; checkpoint:Checkpoint|null; actorId:string };
+
 // Internal authenticated orchestration. No browser-provided actor, lesson,
 // script version, paragraph cursor, completion flag or transcript is accepted.
 // The caller must keep returned source content on the server.
-export async function openAgentXSession(dependencies: Dependencies = {}): Promise<Opening> {
+export async function inspectAgentXSession(dependencies: Dependencies = {}): Promise<Inspection> {
   const actor = await requireActor(dependencies.actorClient);
   const repository = dependencies.repository ?? configuredAgentXRepository();
   const now = dependencies.now ?? Date.now;
@@ -49,12 +51,17 @@ export async function openAgentXSession(dependencies: Dependencies = {}): Promis
       }
       continue;
     }
-    if (checkpoint?.state === 'active') {
-      return { kind: 'ready', mode: 'welcome-back-and-restart', source, checkpoint, actorId: actor.id };
-    }
-    const opened = await repository.save(actor.id, { ...key, expectedRevision: checkpoint?.revision ?? 0, state: 'active' });
-    if (!opened) return { kind: 'conflict' };
-    return { kind: 'ready', mode: checkpoint ? 'welcome-back-and-restart' : 'begin', source, checkpoint: opened, actorId: actor.id };
+    return { kind:'ready', mode:checkpoint?'welcome-back-and-restart':'begin', source, checkpoint, actorId:actor.id };
   }
   return { kind: 'complete' };
+}
+
+// Opening happens only when the participant actively starts the guide.
+export async function openAgentXSession(dependencies: Dependencies = {}): Promise<Opening> {
+ const inspected = await inspectAgentXSession(dependencies);
+ if (inspected.kind !== 'ready') return inspected;
+ if(inspected.checkpoint?.state === 'active') return {...inspected,checkpoint:inspected.checkpoint};
+ const repository = dependencies.repository ?? configuredAgentXRepository();
+ const checkpoint = await repository.save(inspected.actorId,{sessionKey:inspected.source.sessionKey,scriptVersion:inspected.source.scriptVersion,expectedRevision:inspected.checkpoint?.revision??0,state:'active'});
+ return checkpoint?{...inspected,checkpoint}:{kind:'conflict'};
 }

@@ -5,11 +5,13 @@ import {openNativeLive,nativeLiveMediaCounters,nativeLiveDiagnostic} from '../..
 type Handle={close:()=>void;readonly ready:boolean};
 const endpoint='/api/agent-x/private/native-live-buffer-probe';
 const MAX_SECONDS=1800;
-export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator}:{trustedOrigin:string;ownerKey:string;lesson:string;label:string;operator:boolean}){
+export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,participant=false,returning=false}:{trustedOrigin:string;ownerKey:string;lesson:string;label:string;operator:boolean;participant?:boolean;returning?:boolean}){
  const audio=useRef<HTMLAudioElement>(null),handle=useRef<Handle|null>(null),peer=useRef<RTCPeerConnection|null>(null),mic=useRef<MediaStream|null>(null),ctx=useRef<AudioContext|null>(null),rec=useRef<MediaRecorder|null>(null);
  const token=useRef(''),startTime=useRef(0),timer=useRef<number|null>(null),parts=useRef<Blob[]>([]),entries=useRef<{seconds:number;kind:string;detail:unknown}[]>([]),remote=useRef(false),closed=useRef(false),closing=useRef(false),mounted=useRef(true);
  const [busy,setBusy]=useState(false),[status,setStatus]=useState('Not started'),[logs,setLogs]=useState<string[]>([]),[elapsed,setElapsed]=useState(0),[recording,setRecording]=useState(''),[transcript,setTranscript]=useState(''),[ready,setReady]=useState(false);
  const backup=useRef<RecordingBackup|null>(null);
+ const stopped=useRef<Promise<void>>(Promise.resolve()),completing=useRef(false);
+ const [prefilled,setPrefilled]=useState(false),[completionPending,setCompletionPending]=useState(false),[completionNotice,setCompletionNotice]=useState('');
  const [backupStatus,setBackupStatus]=useState(''),[recovered,setRecovered]=useState<{audio:string;transcript:string}|null>(null);
  async function restore(remote=false){try{const result=await recoverLatest(ownerKey);if(!result){if(remote){const saved=await recoverServer(ownerKey);setRecovered({audio:URL.createObjectURL(saved.audio),transcript:URL.createObjectURL(new Blob([saved.trace],{type:'application/json'}))});setBackupStatus(saved.state==='complete'?'Recovered confirmed server recording':'Recovered partial server recording')}return;}if(result.audio.size)setRecovered({audio:URL.createObjectURL(result.audio),transcript:URL.createObjectURL(new Blob([result.trace],{type:'application/json'}))});const n=await syncRows(result.rows);if(mounted.current)setBackupStatus(n.finished?'Recovered recording — server backup confirmed':'Recovered partial recording — '+n.count+' audio chunks backed up');}catch{if(mounted.current)setBackupStatus('Recovery sync pending — local copy retained. Sign in again and retry.')}}
  async function verifyBackup(){if(busy)return;setBusy(true);try{const b=new RecordingBackup(ownerKey,'audio/webm',setBackupStatus,true);await b.begin();const trace=[{seconds:0,kind:'storage verification',detail:'synthetic bytes; not participant audio'}];b.chunk(new Blob([new Uint8Array([1,2,3,4])]),trace);await b.settled();const local=await recoverLatest(ownerKey,true);if(!local||local.id!==b.id||new Uint8Array(await local.audio.arrayBuffer()).join(',')!=='1,2,3,4')throw Error('local readback mismatch');const row:BackupRow={key:'test',owner:ownerKey,id:b.id,at:b.at,seq:0,mime:'audio/webm',test:true};const read=await backupRequest('read',row);const bytes=new Uint8Array(await read.arrayBuffer());if(bytes.join(',')!=='1,2,3,4')throw Error('server readback mismatch');b.finish(trace,true);await b.settled();const state=await (await backupRequest('status',row)).json();if(state.state!=='complete'||state.nextSeq!==1||state.trace[0].kind!=='storage verification')throw Error('metadata mismatch');setBackupStatus('Automatic backup verification passed — device and server bytes and transcript read back');}catch{setBackupStatus('Automatic backup verification failed');}finally{setBusy(false)}}
@@ -19,11 +21,11 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator}:{trus
  function finish(reason:string){
   if(closed.current)return;closed.current=true;stopTimer();log('terminal',reason);
   if(rec.current?.state==='recording')rec.current.stop();
-  if(mounted.current){setStatus(reason);setBusy(false);setReady(false);setTranscript(URL.createObjectURL(new Blob([JSON.stringify(entries.current,null,2)],{type:'application/json'})));}
+  if(mounted.current){setStatus(reason);setBusy(false);setReady(false);setPrefilled(false);setTranscript(URL.createObjectURL(new Blob([JSON.stringify(entries.current,null,2)],{type:'application/json'})));}
   mic.current?.getTracks().forEach(t=>t.stop());void ctx.current?.close().catch(()=>{});
  }
  async function request(action:string,fields:object={}){
-  const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,lesson,...fields}),cache:'no-store'});
+  const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,lesson,...(participant?{participant:true,recordingId:backup.current?.id}:{}),...fields}),cache:'no-store'});
   if(!r.ok){
    const body=await r.json().catch(()=>({}));
    throw Object.assign(Error('Private request failed'),{status:r.status,kind:body?.kind});
@@ -47,11 +49,28 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator}:{trus
   try{await request('close',{token:token.current});log('closure','provider confirmed via server');finish(reason+' — provider confirmed closed')}
   catch{finish(reason+' — provider closure unconfirmed')}
  }
- function end(){if(closing.current||closed.current)return;closing.current=true;handle.current?.close();setStatus('Closing live session…');}
+ function end(){if(closing.current||closed.current||completing.current)return;closing.current=true;handle.current?.close();setStatus('Closing live session…');}
  useEffect(()=>{mounted.current=true;void restore();const checkpoint=()=>{if(rec.current?.state==='recording')try{rec.current.requestData()}catch{}};window.addEventListener('pagehide',checkpoint);document.addEventListener('visibilitychange',checkpoint);return()=>{window.removeEventListener('pagehide',checkpoint);document.removeEventListener('visibilitychange',checkpoint);mounted.current=false;stopTimer();handle.current?.close();if(rec.current?.state==='recording')rec.current.stop();mic.current?.getTracks().forEach(t=>t.stop());void ctx.current?.close().catch(()=>{});}},[]);
+ async function completeParticipant(){
+  if(!participant||!prefilled||closed.current||closing.current||completing.current||!backup.current||rec.current?.state!=='recording')return;
+  completing.current=true;setCompletionPending(true);setCompletionNotice('Checking the session’s closing passage…');
+  try{
+   const recorder=rec.current;
+   await new Promise<void>((resolve,reject)=>{const timeout=window.setTimeout(()=>{recorder.removeEventListener('dataavailable',done);reject(Error('Recording checkpoint not ready'))},5000);function done(){window.clearTimeout(timeout);resolve()}recorder.addEventListener('dataavailable',done,{once:true});recorder.requestData()});
+   await backup.current.settled();
+   if(closed.current)throw Error('Conversation ended before completion');
+   const response=await request('complete',{token:token.current});
+   if(response.kind!=='session_completed')throw Error('Completion unconfirmed');
+   if(!closed.current)finish('Provider confirmed closed');
+   await stopped.current;await backup.current.settled();
+   setCompletionNotice('Session saved. Continuing your formation journey…');
+   window.location.replace('/sai/formation');
+  }catch(e){const kind=(e as {kind?:string})?.kind;setCompletionNotice(kind==='not_ready'?'SAI has not reached the approved closing passage yet. Continue your conversation, then finish when you are ready.':'Completion could not be confirmed. Your saved position has not been assumed; return to your journey to check it.');}
+  finally{completing.current=false;setCompletionPending(false)}
+ }
  async function start(automated=false){
   if(busy||!audio.current||window.location.origin!==trustedOrigin)return;
-  setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);
+  setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);setPrefilled(false);setCompletionNotice('');
   parts.current=[];entries.current=[];backup.current=null;remote.current=false;closed.current=false;closing.current=false;startTime.current=0;token.current='';
   let sent=0,opening=true,heard=false,prefillStarted=false,earlyUnconfirmed=false;let target:MediaStreamAudioDestinationNode|undefined;let stage='audio context';
   try{
@@ -65,7 +84,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator}:{trus
    rec.current=new MediaRecorder(target.stream,{mimeType:mime});
    if(!automated){backup.current=new RecordingBackup(ownerKey,mime,s=>{if(mounted.current)setBackupStatus(s)});await backup.current.begin()}
    rec.current.ondataavailable=e=>{if(e.data.size){parts.current.push(e.data);backup.current?.chunk(e.data,entries.current)}};
-   rec.current.onstop=()=>{backup.current?.finish(entries.current,closed.current&&entries.current.some(e=>e.kind==='terminal'&&e.detail==='Provider confirmed closed'));if(mounted.current&&parts.current.length)setRecording(URL.createObjectURL(new Blob(parts.current,{type:mime})))};
+   stopped.current=new Promise<void>(resolve=>{rec.current!.onstop=()=>{backup.current?.finish(entries.current,closed.current&&entries.current.some(e=>e.kind==='terminal'&&e.detail==='Provider confirmed closed'));if(mounted.current&&parts.current.length)setRecording(URL.createObjectURL(new Blob(parts.current,{type:mime})));resolve()}});
    rec.current.start(4000);
    stage='peer connection';peer.current=new RTCPeerConnection();
    const pc=peer.current;
@@ -79,7 +98,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator}:{trus
      const response=await request('prefill',{token:token.current});
      if(closed.current||closing.current)return;
      log('buffer',{kind:'complete session preloaded',lesson,acknowledged:response.count});
-     setStatus(automated?'Ready — verification will close shortly':'Ready — ask SAI to begin '+label);
+     setPrefilled(true);setStatus(automated?'Ready — verification will close shortly':participant?'Ready — speak with SAI':'Ready — ask SAI to begin '+label);
      if(automated)window.setTimeout(end,15000);
     }catch{if(!closed.current&&!closing.current){log('buffer','Prefill failed; no complete source claim');end()}}})();
    }
@@ -122,6 +141,17 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator}:{trus
    await recover('Test could not start: '+detail+' No live success claimed.');
   }
  }
+ if(participant)return <section className="sai-participant-conversation">
+  <div className="sai-participant-orb" data-active={ready} aria-hidden="true"><span>SAI</span></div>
+  <p role="status" className="sai-participant-status">{status==='Not started'?(returning?'Welcome back.':'Ready when you are.'):status} <span>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</span></p>
+  {!busy&&!recording&&!transcript&&<><p>Speak naturally with SAI. You can interrupt at any time to ask a question. For this private pilot, your microphone and guide audio are recorded and backed up to your account.</p><button className="sai-participant-primary" onClick={()=>void start()}>{returning?'Resume conversation':'Begin conversation'}</button></>}
+  {prefilled&&<p>SAI is ready. Ask her to begin or continue the discussion.</p>}
+  <audio ref={audio} autoPlay controls={false}/>
+  {ready&&<div className="sai-participant-actions"><button className="sai-participant-primary" disabled={!prefilled||completionPending} onClick={()=>void completeParticipant()}>Finish session</button><button disabled={completionPending} onClick={end}>Pause and return later</button></div>}
+  {completionNotice&&<p role="status">{completionNotice}</p>}
+  {!busy&&(recording||transcript)&&<a className="sai-participant-primary" href="/sai/formation">Return to your journey</a>}
+  {backupStatus&&<p className="sai-participant-backup" aria-live="polite">{backupStatus.includes('pending')||backupStatus.includes('failed')?backupStatus:''}</p>}
+ </section>;
  return <section><p aria-live="polite">{backupStatus}</p><button onClick={()=>void verifyBackup()} disabled={busy}>Verify automatic backup (no microphone or AI)</button>{' '}<button onClick={()=>void restore(true)} disabled={busy}>Recover last recording</button>{recovered&&<p><a href={recovered.audio} download="SAI-recovered-last.webm">Recovered audio</a>{' · '}<a href={recovered.transcript} download="SAI-recovered-last.json">Recovered transcript</a></p>}<p role="status">{status} · {Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</p>{operator&&<button onClick={()=>void verifyServer()} disabled={busy||!!recording||!!transcript}>Verify Awaken source and Gleam (server)</button>}{' '}<button onClick={()=>void start(true)} disabled={busy||!!recording||!!transcript}>Verify connection (no microphone)</button>{' '}<button onClick={()=>void start()} disabled={busy||!!recording||!!transcript}>Start {label} live test and recording</button>{' '}<button onClick={end} disabled={!ready}>End test</button><audio ref={audio} autoPlay controls/><p>Wait until Ready appears, then ask SAI to begin {label}. You may interrupt naturally. Audio and transcript checkpoints save automatically during this test. Use End test for final confirmation; downloads are also available. The 30-minute protective limit remains for this private test.</p><ul>{logs.map((l,i)=><li key={i}>{l}</li>)}</ul>{recording&&<p><a href={recording} download={'SAI-full-'+lesson+'.webm'}>Save test audio</a></p>}{transcript&&<p><a href={transcript} download={'SAI-full-'+lesson+'.json'}>Save transcript and checkpoints</a></p>}</section>
 }
 

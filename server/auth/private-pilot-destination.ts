@@ -13,6 +13,8 @@ export function privatePilotReturnDestination(candidate:string|null, origin:stri
   const fallback=privateStoneDestination(env);
   if (!fallback) return null;
   if (typeof candidate==='string' && /^\/sai\/native-live-buffer-probe(?:\?lesson=(?:introduction|awaken|see-yourself|see-god|become-first|become-second|join))?$/.test(candidate) && env.VERCEL_GIT_COMMIT_REF === 'work/sai-buffer-probe-20261224' && env.RTS_AGENT_X_NATIVE_LIVE_ENABLED === '1' && origin === env.RTS_AGENT_X_PRIVATE_ORIGIN) return candidate;
+  const guided = env.VERCEL_GIT_COMMIT_REF === 'work/sai-buffer-probe-20261224' && env.RTS_AGENT_X_NATIVE_LIVE_ENABLED === '1' && origin === env.RTS_AGENT_X_PRIVATE_ORIGIN;
+  if (guided && (candidate === '/sai/formation' || candidate === '/dashboard' || candidate === null)) return '/sai/formation';
   if (candidate === '/sai/native-live' && env.RTS_AGENT_X_NATIVE_LIVE_ENABLED === '1' && origin === env.RTS_AGENT_X_PRIVATE_ORIGIN) return candidate;
   if (candidate === '/sai' || candidate === '/sai/live' || candidate === '/sai/stone') return candidate;
   return fallback;

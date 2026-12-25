@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { openAgentXSession } from '../../server/services/agent-x-session-service';
+import { openAgentXSession, inspectAgentXSession } from '../../server/services/agent-x-session-service';
 import { sourceDigest, resolveApprovedAgentXSession } from '../../server/ai/agent-x-approved-source';
 
 const id = '00000000-0000-4000-8000-000000000001';
@@ -39,6 +39,12 @@ describe('authenticated Agent X session opening', () => {
     const { repository } = fixture();
     await expect(openAgentXSession({ repository, sources, actorClient: actorClient(null) })).rejects.toThrow('authenticated session');
     expect(repository.get).not.toHaveBeenCalled();
+    expect(repository.save).not.toHaveBeenCalled();
+  });
+  it('inspects the participant stage without starting or mutating a checkpoint', async () => {
+    const {repository}=fixture();
+    const info=await inspectAgentXSession({repository,sources,actorClient:actorClient(id)});
+    expect(info).toMatchObject({kind:'ready',mode:'begin',source:{sessionKey:'introduction'},checkpoint:null});
     expect(repository.save).not.toHaveBeenCalled();
   });
   it('begins at the approved introduction and starts an independent session for each actor', async () => {

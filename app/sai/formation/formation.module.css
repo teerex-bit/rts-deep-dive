@@ -1,0 +1,18 @@
+.shell{max-width:42rem;margin:0 auto;padding:clamp(1rem,4vw,2.5rem);min-height:100dvh}
+.header{display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.header p{margin:0}.shell h1{font-size:clamp(2rem,6vw,3.25rem);line-height:1.15;margin:1.6rem 0 1rem}
+.panel{padding:clamp(1.25rem,5vw,2rem);background:var(--color-paper);border:1px solid var(--color-line);border-top:3px solid var(--color-gold);border-radius:1rem;box-shadow:0 .5rem 2rem #10243b0a}
+.panel h2{font-size:clamp(1.55rem,4vw,2.15rem);margin:.5rem 0 1rem}
+.shell :global(.sai-participant-conversation){text-align:center;display:grid;gap:.75rem;justify-items:center}
+.shell :global(.sai-participant-conversation p){margin:0;max-width:42ch;overflow-wrap:anywhere}
+.shell :global(.sai-participant-orb){width:8rem;height:8rem;display:grid;place-items:center;margin:1rem auto;border-radius:50%;background:radial-gradient(circle at 36% 30%,#b9c2a1,var(--color-green) 65%);color:var(--color-paper);box-shadow:0 0 0 .6rem color-mix(in srgb,var(--color-green) 12%,transparent);font-family:var(--font-display);font-size:2rem}
+.shell :global(.sai-participant-orb[data-active=true]){animation:sai-breathe 2.8s ease-in-out infinite}
+@keyframes sai-breathe{50%{box-shadow:0 0 0 1.1rem color-mix(in srgb,var(--color-green) 8%,transparent)}}
+@media(prefers-reduced-motion:reduce){.shell :global(.sai-participant-orb[data-active=true]){animation:none}}
+.shell :global(.sai-participant-status){font-weight:700;color:var(--color-navy)}
+.shell :global(.sai-participant-status span){display:block;font-size:.85rem;font-weight:400;font-variant-numeric:tabular-nums}
+.shell :global(.sai-participant-primary){display:inline-flex;align-items:center;justify-content:center;min-height:3rem;padding:.65rem 1.3rem;border:1px solid var(--color-navy);border-radius:.65rem;background:var(--color-navy);color:white;text-decoration:none;font-weight:700;cursor:pointer}
+.shell :global(.sai-participant-primary:disabled){opacity:.5;cursor:default}
+.shell :global(.sai-participant-actions){display:grid;gap:.75rem;width:100%;max-width:24rem}
+.shell :global(.sai-participant-actions button:not(.sai-participant-primary)){border:1px solid var(--color-line);border-radius:.65rem;padding:.5rem;background:transparent;color:var(--color-navy)}
+.shell :global(.sai-participant-backup){font-size:.85rem;color:var(--color-green)}
