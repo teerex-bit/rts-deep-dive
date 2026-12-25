@@ -4,3 +4,5 @@ export function validFounderIntent(value:unknown):boolean;
 export function validFounderHash(value:unknown):boolean;
 export function verifyFounderPasscode(value:unknown,configuredHash:unknown):boolean;
 export function founderGrantHash(token:unknown):string|null;
+export function createFounderHash(value:unknown):string;
+export function verifyFounderEnrollment(token:unknown,value:unknown,now?:number):boolean;

@@ -1,7 +1,7 @@
 import {randomBytes,randomUUID} from 'node:crypto';
 import {privatePilotConfig,verifiedPrivateActor} from '../../../../../server/services/agent-x-private-config';
 import {requireActor} from '../../../../../server/auth/require-actor';
-import {founderIdentity,validFounderIntent,validFounderHash,verifyFounderPasscode,founderGrantHash} from '../../../../../server/services/founder-review-security.mjs';
+import {founderIdentity,validFounderIntent,validFounderHash,verifyFounderPasscode,founderGrantHash,createFounderHash,verifyFounderEnrollment} from '../../../../../server/services/founder-review-security.mjs';
 import {agentXSessions} from '../../../../../domain/agent-x-sessions';
 export const runtime='nodejs';
 const response=(x:object,status=200)=>Response.json(x,{status,headers:{'Cache-Control':'no-store'}});
@@ -14,9 +14,7 @@ export async function POST(req:Request){
  // The verified founder is checked before input or passcode is examined.
  let b;try{const raw=await req.text();if(raw.length>12000)return response({kind:'invalid_input'},400);b=JSON.parse(raw)}catch{return response({kind:'invalid_input'},400)}
  if(!b||!validFounderIntent(b.intent))return response({kind:'forbidden'},403);
- const hash=process.env.RTS_FOUNDER_PASSCODE_HASH;
- if(!validFounderHash(hash))return response({kind:'passcode_not_configured'},503);
- if(!['unlock','lock','save','list'].includes(b.action))return response({kind:'invalid_input'},400);
+ if(!['unlock','lock','save','list','enroll'].includes(b.action))return response({kind:'invalid_input'},400);
  const client=await config.database.connect();
  try{
   await client.query('begin');await client.query("select set_config('rts.founder_actor',$1,true)",[actor]);
@@ -24,6 +22,21 @@ export async function POST(req:Request){
   const state=(await client.query("select *,window_started_at>clock_timestamp()-interval '15 minutes' as in_window,grant_expires_at>clock_timestamp() as active from rts_agent_x.founder_review_access where actor_id=$1 for update",[actor])).rows[0];
   if(!state)throw Error('access unavailable');
   const done=async(x:object,status=200)=>{await client.query('commit');return response(x,status)};
+  const hash=state.passcode_hash??process.env.RTS_FOUNDER_PASSCODE_HASH;
+  if(b.action==='enroll'){
+   if(validFounderHash(hash))return await done({kind:'already_enrolled'},409);
+   const failures=state.in_window?state.failure_count:0;
+   if(failures>=5)return await done({kind:'locked'},429);
+   if(!verifyFounderEnrollment(b.enrollment,process.env.RTS_FOUNDER_ENROLLMENT_HASH)){
+    await client.query("update rts_agent_x.founder_review_access set failure_count=$2,window_started_at=case when $3 then window_started_at else clock_timestamp() end where actor_id=$1",[actor,failures+1,state.in_window]);
+    return await done({kind:'invalid_enrollment'},403);
+   }
+   if(typeof b.passcode!=='string'||b.passcode.length<8||b.passcode.length>128)return await done({kind:'invalid_input'},400);
+   const verifier=createFounderHash(b.passcode);
+   await client.query("update rts_agent_x.founder_review_access set passcode_hash=$2,enrolled_at=clock_timestamp(),failure_count=0,grant_hash=null,grant_expires_at=null where actor_id=$1 and passcode_hash is null",[actor,verifier]);
+   return await done({kind:'enrolled'});
+  }
+  if(!validFounderHash(hash))return await done({kind:'passcode_not_configured'},503);
   if(b.action==='unlock'){
    const failures=state.in_window?state.failure_count:0;
    if(failures>=5)return await done({kind:'locked'},429);
