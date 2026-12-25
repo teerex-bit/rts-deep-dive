@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {recordingReachedClosing,recordingContextuallyReachedClosing} from './agent-x-native-completion.mjs';
+const source={sessionKey:'introduction',paragraphs:['Opening.','These examples describe how our habits develop. Every person has a different story.','[Silent end marker]']};
+const marker={kind:'walkthrough_session',detail:{lesson:'introduction',voice:'gleam'}};
+const ready={kind:'buffer',detail:{kind:'complete session preloaded',lesson:'introduction',acknowledged:2}};
+const spoken=detail=>({kind:'session.output_transcript.delta',detail});
+const alternate='Those examples describe how our habits develop. Everyone has a different story.';
+test('literal matches avoid the contextual provider',async()=>{assert.equal(await recordingContextuallyReachedClosing(source,[marker,ready,spoken(source.paragraphs[1])],()=>{throw Error('must not call')}),true)});
+test('meaning-equivalent phrasing can pass with grounded evidence',async()=>{assert.equal(recordingReachedClosing(source,[marker,ready,spoken(alternate)]),false);assert.equal(await recordingContextuallyReachedClosing(source,[marker,ready,spoken(alternate)],async ({closing,delivered})=>{assert.equal(closing,source.paragraphs[1]);assert.equal(delivered,alternate);return {match:true,evidence:alternate}}),true)});
+test('meaning changed or incomplete is rejected by contextual decision',async()=>{for(const text of ['Those examples prove everybody has the same story.','Those examples describe how our habits develop.','We are done with the introduction.'])assert.equal(await recordingContextuallyReachedClosing(source,[marker,ready,spoken(text)],async()=>({match:false,evidence:''})),false)});
+test('ungrounded, malformed, or unavailable judgment fails closed',async()=>{for(const judge of [async()=>({match:true,evidence:'fabricated unspoken evidence'}),async()=>({match:'true',evidence:alternate}),async()=>null,async()=>{throw Error('offline')}])assert.equal(await recordingContextuallyReachedClosing(source,[marker,ready,spoken(alternate)],judge),false)});
+test('wrong source, missing prefill, terminal, and participant-only trace never call judge',async()=>{let calls=0;const judge=async()=>{calls++;return {match:true,evidence:alternate}};for(const trace of [[{...marker,detail:{lesson:'awaken',voice:'gleam'}},ready,spoken(alternate)],[marker,spoken(alternate)],[marker,ready,spoken(alternate),{kind:'terminal'}],[marker,ready,{kind:'session.input_transcript.delta',detail:alternate}]])assert.equal(await recordingContextuallyReachedClosing(source,trace,judge),false);assert.equal(calls,0)});
