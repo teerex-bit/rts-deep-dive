@@ -1,8 +1,10 @@
+import {recordingGuardClaim,pulseRecordingGuard} from '../../../../../../server/services/agent-x-native-heartbeat';
 import {privatePilotConfig,verifiedPrivateActor} from '../../../../../../server/services/agent-x-private-config';
 import {walkthroughEmailAllowed} from '../../../../../../server/services/agent-x-walkthrough-auth';
 import {requireActor} from '../../../../../../server/auth/require-actor';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
+export const maxDuration=180;
 const reply=(body:object,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store'}});
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_TRACE=500000;
@@ -15,6 +17,7 @@ export async function POST(req:Request){
  let f:FormData;try{f=await req.formData()}catch{return reply({kind:'invalid_input'},400)}
  const action=f.get('action'), id=f.get('id');
  if(action!=='latest'&&(typeof id!=='string'||!uuid.test(id)))return reply({kind:'invalid_input'},400);
+ let pulse=false,released=false;
  const client=await config.database.connect();
  try{
   await client.query('begin');await client.query("select set_config('rts.recording_actor',$1,true)",[actor]);
@@ -40,7 +43,7 @@ export async function POST(req:Request){
      if(seq!==row.next_seq||row.state!=='recording'||row.total_bytes+bytes.length>31457280)throw Error('conflict');
      await client.query('insert into rts_agent_x.awaken_recording_chunks(recording_id,seq,audio) values($1,$2,$3)',[id,seq,bytes]);
      await client.query('update rts_agent_x.awaken_recordings set next_seq=next_seq+1,total_bytes=total_bytes+$2,live_trace=$3::jsonb,saved_at=clock_timestamp() where id=$1',[id,bytes.length,trace]);
-     row.next_seq++;row.total_bytes+=bytes.length;
+     row.next_seq++;row.total_bytes+=bytes.length;pulse=seq%10===0;
     }
    }else{
     if(seq!==row.next_seq)throw Error('conflict');
@@ -53,7 +56,9 @@ export async function POST(req:Request){
    const buffers:Buffer[]=[];let size=0,next=seq;for(const part of chunk.rows){if(part.seq!==next||size+part.audio.length>2097152)break;buffers.push(part.audio);size+=part.audio.length;next++;if(f.get('batch')!=='true')break}
    await client.query('commit');return new Response(new Uint8Array(Buffer.concat(buffers)),{headers:{'Content-Type':'application/octet-stream','Cache-Control':'no-store','X-Next-Sequence':String(next)}});
   }else if(action!=='begin'&&action!=='status')throw Error('invalid');
-  await client.query('commit');return reply({kind:'saved',nextSeq:row.next_seq,totalBytes:row.total_bytes,...(action==='status'?{trace:row.live_trace,state:row.state}: {})});
- }catch(e){await client.query('rollback').catch(()=>{});const message=e instanceof Error?e.message:'';return reply({kind:message==='invalid'||e instanceof SyntaxError?'invalid_input':message==='conflict'?'conflict':'storage_unavailable'},message==='invalid'||e instanceof SyntaxError?400:message==='conflict'?409:503)}finally{client.release()}
+  await client.query('commit');client.release();released=true;
+  if(pulse){const claim=recordingGuardClaim(config,f.get('guardToken'));if(claim&&claim.actorId===actor&&claim.recordingId===id)try{await pulseRecordingGuard(config,claim);}catch{console.warn('SAI_HEARTBEAT_GUARD recording_pulse_failed');}}
+  return reply({kind:'saved',nextSeq:row.next_seq,totalBytes:row.total_bytes,...(action==='status'?{trace:row.live_trace,state:row.state}: {})});
+ }catch(e){await client.query('rollback').catch(()=>{});const message=e instanceof Error?e.message:'';return reply({kind:message==='invalid'||e instanceof SyntaxError?'invalid_input':message==='conflict'?'conflict':'storage_unavailable'},message==='invalid'||e instanceof SyntaxError?400:message==='conflict'?409:503)}finally{if(!released)client.release()}
 }
 

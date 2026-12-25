@@ -5,10 +5,11 @@ export const PROBE_DURATION_MS=1800000;
 export const PROBE_GUARD_MS=1830000;
 export const PROBE_STEP_MS=120000;
 const validId=s=>typeof s==='string'&&/^live_[A-Za-z0-9_-]{1,250}$/.test(s);
-export function makeProbeClaim({sessionId,actorId,startedAt,deadline},secret){
+export function makeProbeClaim({sessionId,actorId,startedAt,deadline,recordingId},secret){
  if(!validId(sessionId)||typeof actorId!=='string'||!actorId||actorId.length>128||
  !Number.isSafeInteger(startedAt)||deadline!==startedAt+PROBE_GUARD_MS||typeof secret!=='string'||secret.length<20)throw Error('Invalid probe claim');
- const data=Buffer.from(JSON.stringify({sessionId,actorId,startedAt,deadline})).toString('base64url');
+ if(recordingId!==undefined&&(typeof recordingId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(recordingId)))throw Error('Invalid recording identity');
+ const data=Buffer.from(JSON.stringify({sessionId,actorId,startedAt,deadline,...(recordingId?{recordingId}:{})})).toString('base64url');
  return data+'.'+createHmac('sha256',secret).update('sai-buffer-probe:'+data).digest('base64url');
 }
 export function readProbeClaim(token,secret,now=Date.now()){
@@ -21,6 +22,7 @@ export function readProbeClaim(token,secret,now=Date.now()){
   const claim=JSON.parse(Buffer.from(data,'base64url').toString('utf8'));
   if(!validId(claim.sessionId)||typeof claim.actorId!=='string'||!claim.actorId||
    !Number.isSafeInteger(claim.startedAt)||claim.deadline!==claim.startedAt+PROBE_GUARD_MS||
+   (claim.recordingId!==undefined&&(typeof claim.recordingId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(claim.recordingId)))||
    now<claim.startedAt-5000||now>claim.deadline+30000)return null;
   return claim;
  }catch{return null}

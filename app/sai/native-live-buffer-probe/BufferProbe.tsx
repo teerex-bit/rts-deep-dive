@@ -9,7 +9,7 @@ const endpoint='/api/agent-x/private/native-live-buffer-probe';
 const MAX_SECONDS=1800;
 export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,participant=false,returning=false,founder=false}:{trustedOrigin:string;ownerKey:string;lesson:string;label:string;operator:boolean;participant?:boolean;returning?:boolean;founder?:boolean}){
  const audio=useRef<HTMLAudioElement>(null),handle=useRef<Handle|null>(null),peer=useRef<RTCPeerConnection|null>(null),mic=useRef<MediaStream|null>(null),ctx=useRef<AudioContext|null>(null),rec=useRef<MediaRecorder|null>(null);
- const token=useRef(''),startTime=useRef(0),timer=useRef<number|null>(null),parts=useRef<Blob[]>([]),entries=useRef<{seconds:number;kind:string;detail:unknown}[]>([]),remote=useRef(false),closed=useRef(false),closing=useRef(false),mounted=useRef(true);
+ const token=useRef(''),guardToken=useRef(''),startTime=useRef(0),timer=useRef<number|null>(null),parts=useRef<Blob[]>([]),entries=useRef<{seconds:number;kind:string;detail:unknown}[]>([]),remote=useRef(false),closed=useRef(false),closing=useRef(false),mounted=useRef(true);
  const [busy,setBusy]=useState(false),[status,setStatus]=useState('Not started'),[logs,setLogs]=useState<string[]>([]),[elapsed,setElapsed]=useState(0),[recording,setRecording]=useState(''),[transcript,setTranscript]=useState(''),[ready,setReady]=useState(false);
  const [speakerMuted,setSpeakerMuted]=useState(false),[guideText,setGuideText]=useState(''),[guidePage,setGuidePage]=useState(''),[founderIntent,setFounderIntent]=useState(false);
  const founderSession=useRef<{session:string;recordingId:string}|null>(null),[founderScope,setFounderScope]=useState<{session:string;recordingId:string}|null>(null);
@@ -40,7 +40,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
   mic.current?.getTracks().forEach(t=>t.stop());void ctx.current?.close().catch(()=>{});
  }
  async function request(action:string,fields:object={}){
-  const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,lesson,...(participant?{participant:true,recordingId:backup.current?.id}:{}),...fields}),cache:'no-store'});
+  const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,lesson,...(participant?{participant:true}:{}),...(backup.current?{recordingId:backup.current.id}:{}),...fields}),cache:'no-store'});
   if(!r.ok){
    const body=await r.json().catch(()=>({}));
    throw Object.assign(Error('Private request failed'),{status:r.status,kind:body?.kind});
@@ -86,8 +86,8 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  async function start(automated=false){
   if(busy||!audio.current||window.location.origin!==trustedOrigin)return;
   setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);setPrefilled(false);setCompletionNotice('');setGuideText('');setGuidePage('');endFounder();setReview(false);
-  parts.current=[];entries.current=[];backup.current=null;remote.current=false;closed.current=false;closing.current=false;startTime.current=0;token.current='';
-  let sent=0,opening=true,heard=false,prefillStarted=false,earlyUnconfirmed=false;let target:MediaStreamAudioDestinationNode|undefined;let stage='audio context';
+  parts.current=[];entries.current=[];backup.current=null;remote.current=false;closed.current=false;closing.current=false;startTime.current=0;token.current='';guardToken.current='';
+  let sent=0,lastHeartbeat=0,opening=true,heard=false,prefillStarted=false,earlyUnconfirmed=false;let target:MediaStreamAudioDestinationNode|undefined;let stage='audio context';
   try{
    ctx.current=new AudioContext();await ctx.current.resume();target=ctx.current.createMediaStreamDestination();
    stage=automated?'silent verification input':'microphone access';
@@ -118,7 +118,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
     }catch{if(!closed.current&&!closing.current){log('buffer','Prefill failed; no complete source claim');end()}}})();
    }
    const h=await openNativeLive({peer:peer.current,stream:mic.current,audio:audio.current,deadlineMs:automated?75000:1820000,
-    exchange:async sdp=>{const response=await request('start',{sdp,verification:automated});token.current=response.token;if(founder&&response.founderSession&&backup.current?.id){const scope={session:response.founderSession,recordingId:backup.current.id};founderSession.current=scope;setFounderScope(scope);if(closed.current||closing.current)endFounder();}return response},
+    exchange:async sdp=>{const response=await request('start',{sdp,verification:automated});token.current=response.token;if(typeof response.guardToken==='string'){guardToken.current=response.guardToken;backup.current?.setGuardToken(response.guardToken);}if(founder&&response.founderSession&&backup.current?.id){const scope={session:response.founderSession,recordingId:backup.current.id};founderSession.current=scope;setFounderScope(scope);if(closed.current||closing.current)endFounder();}return response},
     onStage:s=>{stage=s;log('stage',s);setStatus(s+'…')},
     onMedia:s=>{log('media',s);if(!remote.current&&audio.current?.srcObject instanceof MediaStream&&ctx.current&&target){ctx.current.createMediaStreamSource(audio.current.srcObject).connect(target);remote.current=true;log('recording','remote and microphone tracks connected')}},
     onEvent:e=>{
@@ -131,7 +131,8 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
        if(closed.current||closing.current)return;
        const seconds=at();setElapsed(seconds);
        if(seconds>=MAX_SECONDS){log('checkpoint','30-minute protective limit reached; closing');end();return}
-       if(seconds>= (sent+1)*60){
+       if(guardToken.current&&seconds-lastHeartbeat>=30){lastHeartbeat=seconds;void request('guard',{token:guardToken.current}).catch(()=>log('guard','Independent heartbeat not acknowledged; recording heartbeat remains available'));}
+        if(seconds>= (sent+1)*60){
         sent++;
         void (async()=>{try{const stats=peer.current?nativeLiveMediaCounters(await peer.current.getStats()):null;log('checkpoint',{seconds,connection:peer.current?.connectionState,stats})}catch{log('checkpoint','media counters unavailable')}})();
        }

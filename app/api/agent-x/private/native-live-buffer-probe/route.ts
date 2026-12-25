@@ -13,19 +13,21 @@ import {formationPrefill,formationRecoveryInstruction} from '../../../../../serv
 import {privatePracticeSkips} from '../../../../../server/services/agent-x-practice-skips';
 import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
 import {openAiAgentXGuideProvider} from '../../../../../server/ai/agent-x-guide';
-import {recordingContextuallyReachedClosing} from '../../../../../server/services/agent-x-native-completion.mjs';
+import {recordingGuardClaim,recordingGuardToken,startRecordingGuard,pulseRecordingGuard} from '../../../../../server/services/agent-x-native-heartbeat';
+import {approvedClosingText,recordingContextuallyReachedClosing} from '../../../../../server/services/agent-x-native-completion.mjs';
 import {agentXSessions,type AgentXSessionKey} from '../../../../../domain/agent-x-sessions';
 import {walkthroughEmailAllowed} from '../../../../../server/services/agent-x-walkthrough-auth';
 import {nativeLiveConfig,nativeLiveAnswer,nativeLiveOffer} from '../../../../../server/services/agent-x-native-live.mjs';
 import {nativeLiveSidebandTransport} from '../../../../../server/ai/agent-x-native-live-sideband.mjs';
 import {appendNativeLiveBuffer} from '../../../../../server/ai/agent-x-native-live-buffer.mjs';
-import {PROBE_DURATION_MS,PROBE_GUARD_MS,makeProbeClaim,readProbeClaim,runProbeGuard,type ProbeClaim} from '../../../../../server/ai/agent-x-native-live-probe-watchdog.mjs';
+import {PROBE_DURATION_MS,PROBE_GUARD_MS,makeProbeClaim,readProbeClaim} from '../../../../../server/ai/agent-x-native-live-probe-watchdog.mjs';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export const maxDuration=180;
 const BRANCH='work/sai-buffer-probe-20261224';
 const route='/api/agent-x/private/native-live-buffer-probe';
 const respond=(body:object,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store'}});
+const safeErrorCode=(e:unknown)=>{const code=(e as {code?:unknown})?.code;return typeof code==='string'&&/^[A-Z0-9_]{2,32}$/.test(code)?code:'unknown';};
 const secret=(config:PrivatePilotConfig,lane:string)=>createHmac('sha256',config.apiKey).update('rts-sai-probe:'+lane).digest('hex');
 async function readSession(config:PrivatePilotConfig,key:AgentXSessionKey,raw?:string,participant=false){
  const sources=raw??(await loadAgentXPilotSources(config.database)).sources;
@@ -55,15 +57,20 @@ async function participantRecording(config:PrivatePilotConfig,actor:string,id:st
 async function priorParticipantTraces(config:PrivatePilotConfig,actor:string,id:string,key:AgentXSessionKey,version:string,revision:number):Promise<unknown[]>{
  const db=await config.database.connect();
  try{
+  await db.query('begin');await db.query('set local role authenticated');
+  await db.query("select set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:actor})]);
+  await db.query("select set_config('request.jwt.claim.sub',$1,true)",[actor]);
+  const checkpoint=await db.query("select created_at from rts_agent_x.session_checkpoints where user_id=$1 and session_key=$2 and script_version=$3 and revision=$4 and state='active'",[actor,key,version,revision]);
+  await db.query('commit');
+  if(checkpoint.rowCount!==1)return [];
   await db.query('begin');await db.query("select set_config('rts.recording_actor',$1,true)",[actor]);
   const result=await db.query(`select r.live_trace from rts_agent_x.awaken_recordings r
-   join rts_agent_x.session_checkpoints c on c.user_id=r.actor_id
    join rts_agent_x.awaken_recordings current_record on current_record.id=$2 and current_record.actor_id=r.actor_id
-   where r.actor_id=$1 and c.session_key=$3 and c.script_version=$4 and c.revision=$5 and c.state='active'
-   and r.id<>$2 and r.created_at<current_record.created_at and r.created_at>=c.created_at-interval '5 seconds'
-   and r.saved_at>=c.created_at and r.state='complete' and r.next_seq>0 and r.kind='awaken'
+   where r.actor_id=$1 and r.id<>$2 and r.created_at<current_record.created_at
+   and r.created_at>=$4::timestamptz-interval '5 seconds' and r.saved_at>=$4::timestamptz
+   and r.state='complete' and r.next_seq>0 and r.kind='awaken'
    and r.live_trace @> jsonb_build_array(jsonb_build_object('kind','walkthrough_session','detail',jsonb_build_object('lesson',$3::text,'voice','gleam')))
-   order by r.created_at desc limit 12`,[actor,id,key,version,revision]);
+   order by r.created_at desc limit 12`,[actor,id,key,checkpoint.rows[0].created_at]);
   await db.query('commit');return result.rows.map(row=>row.live_trace);
  }catch(e){await db.query('rollback').catch(()=>{});throw e}finally{db.release()}
 }
@@ -155,30 +162,17 @@ async function verifySourceVoice(config:PrivatePilotConfig,source:Awaited<Return
  });
 }
 
-function arm(config:PrivatePilotConfig,claim:ProbeClaim,req:Request){
- const token=makeProbeClaim(claim,secret(config,'guard'));
- const cookie=req.headers.get('cookie');
- waitUntil(runProbeGuard(claim,{
-  wait:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
-  continueGuard:async()=>{
-   const headers:Record<string,string>={'content-type':'application/json','origin':config.trustedOrigin};
-   if(cookie)headers.cookie=cookie;
-   const r=await fetch(config.trustedOrigin+route,{method:'POST',headers,body:JSON.stringify({action:'guard',token}),signal:AbortSignal.timeout(12000),cache:'no-store'});
-   return r.status===202
-  },
-  close:async id=>{await closeFounderSession(config,claim.actorId,id).catch(()=>{});await closeSession(config,id)},
-  report:status=>console.info('SAI_BUFFER_PROBE_GUARD',status)
- }));
-}
 export async function POST(req:Request){
  if(process.env.VERCEL_ENV!=='preview'||process.env.VERCEL_GIT_COMMIT_REF!==BRANCH||process.env.RTS_AGENT_X_NATIVE_LIVE_ENABLED!=='1')return respond({kind:'disabled'},404);
  const config=await privatePilotConfig();
  if(!config||new URL(req.url).origin!==config.trustedOrigin||req.headers.get('origin')!==config.trustedOrigin)return respond({kind:'forbidden'},403);
  let b;try{const raw=await req.text();if(raw.length>131072)throw Error();b=JSON.parse(raw)}catch{return respond({kind:'invalid_input'},400)}
  if(b?.action==='guard'){
-  const claim=readProbeClaim(b.token,secret(config,'guard'));
-  if(!claim)return respond({kind:'forbidden'},403);
-  arm(config,claim,req);return respond({kind:'armed'},202);
+  const claim=recordingGuardClaim(config,b.token);
+  const guardActor=await verifiedPrivateActor(config);
+  if(!claim||!guardActor||guardActor!==claim.actorId)return respond({kind:'forbidden'},403);
+  try{return await pulseRecordingGuard(config,claim)?respond({kind:'armed'},202):respond({kind:'inactive'},409);}
+  catch(e){console.warn('SAI_HEARTBEAT_GUARD pulse_failed',safeErrorCode(e));return respond({kind:'unavailable'},503);}
  }
  const actor=await verifiedPrivateActor(config);
  if(!actor)return respond({kind:'authentication_required'},401);
@@ -267,6 +261,12 @@ export async function POST(req:Request){
  let sdp:string,source:Awaited<ReturnType<typeof readSession>>;
  try{sdp=nativeLiveOffer(b.sdp);source=await readSession(config,key,sources,participant)}catch{return respond({kind:'source_unavailable'},503)}
  const verification=b.verification===true;
+ if(!verification){
+  if(typeof b.recordingId!=='string'||!uuid.test(b.recordingId))return respond({kind:'invalid_input'},400);
+  recordingId=b.recordingId;
+  const recording=await participantRecording(config,actor,recordingId);
+  if(!recording||recording.state!=='recording')return respond({kind:'storage_unavailable'},409);
+ }
  const reservation=randomUUID();
  const amount=verification?250000:1750000;
  const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+$2::bigint where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=$2::bigint returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',$2::bigint from claimed returning id",[reservation,amount]);
@@ -278,13 +278,15 @@ export async function POST(req:Request){
   payload.session.instructions='You are SAI, pronounced sigh, the live RTS formation guide. This is a private spoken test of the selected RTS session with a real participant. Speak warmly and naturally. Wait for the complete approved session source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once ready, wait for the participant to ask to begin. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
   const next=agentXSessions[agentXSessions.findIndex(s=>s.key===key)+1]?.key??null;
   payload.session.instructions+=' '+formationRecoveryInstruction(key,next,selected.practiceAfter);
+  const closing=approvedClosingText(source.approved);
+  if(closing)payload.session.instructions+=' If the participant explicitly asks to read the last paragraph of the current session, the exact approved closing paragraph is provided here. Once source is ready, read it promptly if requested; do not stall or pretend to fetch it. Reading an excerpt on request is not proof that the whole session was completed or permission to advance. If the participant asks for a different lesson, explain the actual boundary. Approved closing paragraph: '+JSON.stringify(closing);
    if(participantState&&recordingId){
     let anchor:null|{index:number;paragraph:string}=null;
     if(participantState.mode==='welcome-back-and-restart'){
      try{
       const traces=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
       anchor=recoverResumeParagraph(source.approved.paragraphs,key,traces);
-     }catch{console.info('SAI_RESUME_LOOKUP_UNAVAILABLE');}
+     }catch(e){console.warn('SAI_RESUME_LOOKUP_UNAVAILABLE',safeErrorCode(e));}
     }
     payload.session.instructions+=' '+resumeInstruction(anchor,participantState.mode==='welcome-back-and-restart');
     console.info('SAI_RESUME_ANCHOR',anchor?anchor.index:'none');
@@ -298,10 +300,14 @@ export async function POST(req:Request){
   const a=nativeLiveAnswer(await r.json());const startedAt=Date.now();
   const claim={sessionId:a.sessionId,actorId:actor,startedAt,deadline:startedAt+PROBE_GUARD_MS};
   if(verification)waitUntil(new Promise(resolve=>setTimeout(resolve,90000)).then(async()=>{try{await closeSession(config,a.sessionId);console.info('SAI_SHORT_VERIFICATION_CLOSE_CONFIRMED')}catch{console.info('SAI_SHORT_VERIFICATION_CLOSE_UNCONFIRMED')}}));
-  else arm(config,claim,req);
+  else {
+   const guardClaim={...claim,recordingId:recordingId!};
+   try{if(!await startRecordingGuard(config,guardClaim))throw Error('guard lease unavailable');}
+   catch(e){console.warn('SAI_HEARTBEAT_GUARD start_failed',safeErrorCode(e));await closeSession(config,a.sessionId).catch(()=>{});return respond({kind:'unavailable'},503);}
+  }
   console.info('SAI_BUFFER_PROBE_STARTED',verification?'short':'full');
   const founderSession=participant&&!verification&&recordingId&&user.email?.trim().toLowerCase()===config.email?await openFounderSession(config,actor,a.sessionId,recordingId,startedAt+PROBE_DURATION_MS).catch(()=>null):null;
-  return respond({sdp:a.sdp,token:makeProbeClaim(claim,clientSecret),durationMs:verification?75000:PROBE_DURATION_MS,founderSession},201)
+  return respond({sdp:a.sdp,token:makeProbeClaim(claim,clientSecret),guardToken:verification?null:recordingGuardToken(config,{...claim,recordingId:recordingId!}),durationMs:verification?75000:PROBE_DURATION_MS,founderSession},201)
  }catch{return respond({kind:'unavailable'},503)}
  finally{
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);
