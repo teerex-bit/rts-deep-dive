@@ -101,7 +101,7 @@ export function SaiLiveAudition(){
   const active=status==='opening'||status==='live';
   return <section className={styles.screen}>
     <header><h1>SAI – RTS Formation Guide</h1><p>Private GPT-Live voice test</p></header>
-    {!active&&<p>Listen to SAI's British voice and speak naturally, including while SAI is talking. This two-minute audition is for voice and interruptions only; it does not teach or advance the fixed curriculum. The microphone is sent to the live AI only while the test is active.</p>}
+    {!active&&<p>Listen to SAI’s Gleam voice and speak naturally, including while SAI is talking. This two-minute audition is for voice and interruptions only; it does not teach or advance the fixed curriculum. The microphone is sent to the live AI only while the test is active.</p>}
     {status==='live'&&<div className={styles.stage}><div className={styles.indicator} data-speaking={speaking?'true':'false'} aria-hidden="true"/><p role="status" className={styles.status}>{speaking?'SAI speaking':'SAI listening'}</p><p className={styles.paragraph} aria-label="Current spoken passage">{paragraph}</p></div>}
     {status==='opening'&&<p role="status">Connecting live voice…</p>}
     {notice&&<p role="status">{notice}</p>}
