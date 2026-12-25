@@ -1,4 +1,5 @@
 import pg from 'pg';
+import type {PracticeBinding} from './agent-x-practice-skip-token';
 import { agentXSessions } from '../../domain/agent-x-sessions';
 import { resolveApprovedAgentXSession } from '../ai/agent-x-approved-source';
 import { requireActor } from '../auth/require-actor';
@@ -13,6 +14,8 @@ type Dependencies = Readonly<{
   actorClient?: AgentXActorClient;
   sources?: string;
   now?: () => number;
+  // Server-only policy, supplied solely by the isolated founder walkthrough.
+  practiceOverride?: (binding:PracticeBinding)=>boolean;
 }>;
 export type Opening =
   | { kind: 'ready'; mode: 'begin' | 'welcome-back-and-restart'; source: Source; checkpoint: Checkpoint; actorId: string }
@@ -47,7 +50,8 @@ export async function inspectAgentXSession(dependencies: Dependencies = {}): Pro
       if (source.practiceAfter === '24h') {
         if (!checkpoint.completedAt) throw new Error('Agent X completion timestamp is missing.');
         const unlockAt = checkpoint.completedAt.getTime() + dayMs;
-        if (now() < unlockAt) return { kind: 'practice_pending', after: source.sessionKey, unlockAt: new Date(unlockAt).toISOString() };
+        const unlockIso=new Date(unlockAt).toISOString();
+        if (now() < unlockAt && !dependencies.practiceOverride?.({actorId:actor.id,sessionKey:key.sessionKey,scriptVersion:key.scriptVersion,revision:checkpoint.revision,unlockAt:unlockIso})) return { kind: 'practice_pending', after: source.sessionKey, unlockAt: unlockIso };
       }
       continue;
     }

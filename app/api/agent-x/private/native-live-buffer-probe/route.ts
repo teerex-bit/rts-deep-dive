@@ -8,6 +8,7 @@ import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-app
 import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
 import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
 import {formationPrefill} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
+import {privatePracticeSkips} from '../../../../../server/services/agent-x-practice-skips';
 import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
 import {recordingReachedClosing} from '../../../../../server/services/agent-x-native-completion.mjs';
 import {agentXSessions,type AgentXSessionKey} from '../../../../../domain/agent-x-sessions';
@@ -175,7 +176,8 @@ export async function POST(req:Request){
   recordingId=b.recordingId;
   try{
    sources=(await loadAgentXPilotSources(config.database)).sources;
-   const deps={repository:config.repository,sources};
+   const skips=await privatePracticeSkips(config,actor,user);
+   const deps={repository:config.repository,sources,practiceOverride:skips.allows};
    const inspected=await inspectAgentXSession(deps);
    if(inspected.kind!=='ready'||inspected.actorId!==actor||inspected.source.sessionKey!==key)return respond({kind:'session_changed'},409);
    const record=await participantRecording(config,actor,recordingId);

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { openAgentXSession, inspectAgentXSession } from '../../server/services/agent-x-session-service';
+import {addPracticeSkip,hasPracticeSkip} from '../../server/services/agent-x-practice-skip-token';
 import { sourceDigest, resolveApprovedAgentXSession } from '../../server/ai/agent-x-approved-source';
 
 const id = '00000000-0000-4000-8000-000000000001';
@@ -86,6 +87,25 @@ describe('authenticated Agent X session opening', () => {
     expect(await openAgentXSession({ ...dep, now: () => completedAt.getTime() + 86_400_000 })).toMatchObject({
       kind: 'ready', source: { sessionKey: 'become-first' },
     });
+  });
+  it('permits each completed private practice gate only with its exact actor-bound override', async () => {
+    const {repository,complete}=fixture();
+    const completedAt=new Date('2026-12-21T15:00:00Z'),unlockAt='2026-12-22T15:00:00.000Z';
+    const dep={repository,sources,actorClient:actorClient(id),now:()=>completedAt.getTime()+1};
+    const ordered=['introduction','awaken','see-yourself','see-god','become-first'] as const;
+    const next=['see-yourself','see-god','become-first','become-second'];
+    let cookie:string|undefined;
+    complete('introduction',completedAt);
+    for(let i=1;i<ordered.length;i++){
+      const sessionKey=ordered[i];complete(sessionKey,completedAt);
+      const allows=(binding:Parameters<typeof hasPracticeSkip>[2])=>hasPracticeSkip(cookie,'fixture-secret',binding);
+      expect(await inspectAgentXSession({...dep,practiceOverride:allows})).toEqual({kind:'practice_pending',after:sessionKey,unlockAt});
+      const source=resolveApprovedAgentXSession(sessionKey,sources);
+      cookie=addPracticeSkip(cookie,'fixture-secret',{actorId:id,sessionKey,scriptVersion:source.scriptVersion,revision:2,unlockAt});
+      expect(await inspectAgentXSession({...dep,practiceOverride:allows})).toMatchObject({kind:'ready',source:{sessionKey:next[i-1]}});
+      expect(await inspectAgentXSession(dep)).toMatchObject({kind:'practice_pending',after:'awaken'});
+    }
+    expect(repository.save).not.toHaveBeenCalled();
   });
   it('does not write progress when the approved source is invalid', async () => {
     const { repository } = fixture();
