@@ -43,17 +43,20 @@ async function verifySourceVoice(config:PrivatePilotConfig,source:Awaited<Return
  const sample=norm(sentence);
  return await new Promise<{ok:boolean;acknowledged:number;audioBytes:number;closed:boolean;phase:string;seconds:number|null}>(resolve=>{
   const socket=new WebSocket('wss://api.openai.com/v1/live/sessions',{headers:{Authorization:'Bearer '+config.apiKey},handshakeTimeout:10000,maxPayload:1024*1024,perMessageDeflate:false});
-  let started=false,finished=false,closing=false,failed=false,phase='connect',index=0,pending='',spoken='',rawSpoken='',audioBytes=0,verificationSent=false,verificationAck=false,drain:ReturnType<typeof setTimeout>|undefined;
+  let started=false,finished=false,closing=false,failed=false,greeting=false,phase='connect',index=0,pending='',spoken='',rawSpoken='',audioBytes=0,verificationSent=false,verificationAck=false,drain:ReturnType<typeof setTimeout>|undefined,silenceTimer:ReturnType<typeof setInterval>|undefined;
   const finish=(closed:boolean,seconds:number|null=null)=>{
-   if(finished)return;finished=true;clearTimeout(deadline);clearTimeout(drain);try{socket.terminate()}catch{}
+   if(finished)return;finished=true;clearTimeout(deadline);clearTimeout(drain);clearInterval(silenceTimer);try{socket.terminate()}catch{}
    resolve({ok:closed&&!failed&&index===source.commands.length&&verificationAck&&audioBytes>=2400&&spoken.includes(sample),acknowledged:index,audioBytes,closed,phase,seconds});
   };
   const close=()=>{
-   if(finished||closing)return;closing=true;
+   if(finished||closing)return;closing=true;clearInterval(silenceTimer);
    if(!started){finish(false);return}
    try{socket.send(JSON.stringify({type:'session.close'}));drain=setTimeout(()=>finish(false),10000)}catch{finish(false)}
   };
   const deadline=setTimeout(()=>{failed=true;close()},45000);
+  const silence=Buffer.alloc(4800).toString('base64');
+  const sendSilence=()=>{if(!finished&&!closing&&started)try{socket.send(JSON.stringify({type:'session.input_audio.append',audio:silence}))}catch{failed=true;close()}};
+
   const sendNext=()=>{
    if(closing||finished)return;
    const c=source.commands[index];
@@ -65,7 +68,7 @@ async function verifySourceVoice(config:PrivatePilotConfig,source:Awaited<Return
   const check=()=>{if(verificationAck&&audioBytes>=2400&&spoken.includes(sample))close()};
   socket.on('open',()=>{
    phase='start';
-   try{socket.send(JSON.stringify({type:'session.start',event_id:randomUUID(),session:{model:'gpt-live-1.1',store:false,instructions:'You are SAI, the RTS live formation guide, using approved Awaken source only. This is an operator verification with no participant. Wait quietly for the technical verification instruction.',audio:{format:{type:'audio/pcm',rate:24000},output:{voice:'vesper'}},delegation:{type:'client'}}}))}catch{failed=true;close()}
+   try{socket.send(JSON.stringify({type:'session.start',event_id:randomUUID(),session:{model:'gpt-live-1.1',store:false,instructions:'You are SAI, the RTS live formation guide, using approved Awaken source only. This is an operator verification with no participant. Greet briefly as instructed, then wait for the technical verification instruction.',audio:{format:{type:'audio/pcm',rate:24000},output:{voice:'vesper'}},delegation:{type:'client'},input:[{type:'message',role:'developer',content:[{type:'input_text',text:'Begin now in English. Say: Hello, I am SAI. I am preparing Awaken. Then pause and listen.'}]}]}}))}catch{failed=true;close()}
   });
   socket.on('message',(raw,binary)=>{
    if(finished||binary)return;
@@ -82,7 +85,8 @@ async function verifySourceVoice(config:PrivatePilotConfig,source:Awaited<Return
      close();return
     }
     if(closing)return;
-    if(e.type==='session.started'&&!started){started=true;sendNext();return}
+    if(e.type==='session.started'&&!started){started=true;phase='greeting';sendSilence();silenceTimer=setInterval(sendSilence,100);return}
+    if(started&&!greeting&&e.type==='session.output_audio.delta'&&typeof e.delta==='string'&&e.delta.length){greeting=true;sendNext();return}
     if(e.client_event_id===pending&&(e.type==='session.thinking.appended'||e.type==='session.instructions.appended')){
      if(!verificationSent){index++;sendNext()}else{verificationAck=true;check()}return
     }
@@ -182,4 +186,5 @@ export async function POST(req:Request){
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);
  }
 }
+
 
