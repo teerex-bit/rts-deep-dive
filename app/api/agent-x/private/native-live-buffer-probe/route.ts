@@ -247,10 +247,19 @@ export async function POST(req:Request){
   if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
   try{
    const source=await readSession(config,key,sources,participant);
-   const result=await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:source.commands,timeoutMs:20000,maxCommands:32});
+   // Longer sessions can require more sequential, acknowledged sideband packets.
+   // Keep an absolute bound and fail promptly on a stalled individual packet.
+   const timeoutMs=Math.min(60000,Math.max(20000,10000+source.commands.length*3000));
+   console.info('SAI_PREFILL_BEGIN',JSON.stringify({lesson:key,packets:source.commands.length,timeoutMs}));
+   const result=await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:source.commands,timeoutMs,maxCommands:32,stallMs:12000});
    console.info('SAI_AWAKEN_PREFILL',result.acknowledged,Math.round((Date.now()-claim.startedAt)/1000));
    return respond({kind:'acknowledged',count:result.acknowledged});
-  }catch{return respond({kind:'lookup_unconfirmed'},503)}
+  }catch(e){
+   const detail=e as {stage?:unknown;code?:unknown;acknowledged?:unknown;total?:unknown};
+   const safe=(v:unknown)=>typeof v==='string'&&/^[a-zA-Z0-9_.-]{1,80}$/.test(v)?v:'unknown';
+   console.warn('SAI_PREFILL_FAILED',JSON.stringify({lesson:key,stage:safe(detail.stage),code:safe(detail.code),acknowledged:typeof detail.acknowledged==='number'?detail.acknowledged:null,total:typeof detail.total==='number'?detail.total:null}));
+   return respond({kind:'lookup_unconfirmed'},503);
+  }
  }
  if(b?.action==='close'){
   const claim=readProbeClaim(b.token,clientSecret);
