@@ -17,7 +17,7 @@
 .shell :global(.sai-participant-actions button:not(.sai-participant-primary)){border:1px solid var(--color-line);border-radius:.65rem;padding:.5rem;background:transparent;color:var(--color-navy)}
 .shell :global(.sai-participant-backup){font-size:.85rem;color:var(--color-green)}
 
-.shell :global(.sai-live-text){width:100%;max-height:18rem;overflow:auto;white-space:pre-wrap;text-align:left;padding:1rem;border:1px solid var(--color-line);border-radius:.65rem;line-height:1.6;overflow-wrap:anywhere}
+.shell :global(.sai-live-text){width:100%;box-sizing:border-box;min-height:clamp(10rem,28vh,16rem);white-space:pre-wrap;text-align:left;padding:1rem;border:1px solid var(--color-line);border-radius:.65rem;line-height:1.6;overflow-wrap:anywhere}
 .shell :global(.sai-founder-review){width:100%;display:grid;gap:.6rem;text-align:left;padding:1rem;border:1px solid var(--color-line);border-radius:.65rem}
 .shell :global(.sai-founder-review input),.shell :global(.sai-founder-review textarea){width:100%;padding:.65rem;box-sizing:border-box}
 .shell :global(.sai-founder-review article){padding:.5rem;border-top:1px solid var(--color-line);white-space:pre-wrap;overflow-wrap:anywhere}

@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {FounderReview} from './FounderReview';
+import {advanceGuidePage} from '../../../server/services/guide-live-page.mjs';
 import {RecordingBackup,recoverLatest,recoverServer,syncRows,backupRequest,type BackupRow} from './backup';
 import {openNativeLive,nativeLiveMediaCounters,nativeLiveDiagnostic} from '../../../server/services/agent-x-native-live-client.mjs';
 type Handle={close:()=>void;readonly ready:boolean};
@@ -10,7 +11,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  const audio=useRef<HTMLAudioElement>(null),handle=useRef<Handle|null>(null),peer=useRef<RTCPeerConnection|null>(null),mic=useRef<MediaStream|null>(null),ctx=useRef<AudioContext|null>(null),rec=useRef<MediaRecorder|null>(null);
  const token=useRef(''),startTime=useRef(0),timer=useRef<number|null>(null),parts=useRef<Blob[]>([]),entries=useRef<{seconds:number;kind:string;detail:unknown}[]>([]),remote=useRef(false),closed=useRef(false),closing=useRef(false),mounted=useRef(true);
  const [busy,setBusy]=useState(false),[status,setStatus]=useState('Not started'),[logs,setLogs]=useState<string[]>([]),[elapsed,setElapsed]=useState(0),[recording,setRecording]=useState(''),[transcript,setTranscript]=useState(''),[ready,setReady]=useState(false);
- const [speakerMuted,setSpeakerMuted]=useState(false),[guideText,setGuideText]=useState(''),[founderIntent,setFounderIntent]=useState(false);
+ const [speakerMuted,setSpeakerMuted]=useState(false),[guideText,setGuideText]=useState(''),[guidePage,setGuidePage]=useState(''),[founderIntent,setFounderIntent]=useState(false);
  const founderSession=useRef<{session:string;recordingId:string}|null>(null),[founderScope,setFounderScope]=useState<{session:string;recordingId:string}|null>(null);
  function endFounder(){const scope=founderSession.current;founderSession.current=null;if(mounted.current)setFounderScope(null);if(scope)void fetch('/api/agent-x/private/founder-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'end',intent:'Founder correction',...scope}),cache:'no-store',keepalive:true}).catch(()=>{});}
  const inputSpeech=useRef(''),inputTimer=useRef<number|null>(null),lastInputAt=useRef(0),reviewOpen=useRef(false);
@@ -84,7 +85,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  }
  async function start(automated=false){
   if(busy||!audio.current||window.location.origin!==trustedOrigin)return;
-  setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);setPrefilled(false);setCompletionNotice('');setGuideText('');endFounder();setReview(false);
+  setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);setPrefilled(false);setCompletionNotice('');setGuideText('');setGuidePage('');endFounder();setReview(false);
   parts.current=[];entries.current=[];backup.current=null;remote.current=false;closed.current=false;closing.current=false;startTime.current=0;token.current='';
   let sent=0,opening=true,heard=false,prefillStarted=false,earlyUnconfirmed=false;let target:MediaStreamAudioDestinationNode|undefined;let stage='audio context';
   try{
@@ -137,7 +138,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
       },1000);
      }else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta'){
       entries.current.push({seconds:at(),kind:e.type,detail:e.delta});
-      if(e.type==='session.output_transcript.delta')setGuideText(t=>(t+e.delta).slice(-16000));
+      if(e.type==='session.output_transcript.delta'){setGuideText(t=>(t+e.delta).slice(-16000));setGuidePage(t=>advanceGuidePage(t,e.delta));}
       else if(e.type==='session.input_transcript.delta')founderInput(e.delta);
       if(e.type==='session.output_transcript.delta'&&!heard){heard=true;log('speech','SAI output transcript received');beginPrefill()}
      }
@@ -163,7 +164,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
   {!busy&&!recording&&!transcript&&<><p>Speak naturally with SAI. You can interrupt at any time to ask a question. For this private pilot, your microphone and guide audio are recorded and backed up to your account.</p><button className="sai-participant-primary" onClick={()=>void start()}>{returning?'Resume conversation':'Begin conversation'}</button></>}
   {prefilled&&<p>SAI is ready. Ask her to begin or continue the discussion.</p>}
   <audio ref={audio} autoPlay controls={false} muted={speakerMuted}/>
-  {guideText&&<div className="sai-live-text" role="region" aria-label="SAI live speech transcript">{guideText}</div>}
+  {guidePage&&<div className="sai-live-text" role="region" aria-label="Current spoken passage">{guidePage}</div>}
   {ready&&<button type="button" aria-pressed={speakerMuted} onClick={toggleSpeaker}>{speakerMuted?'Unmute SAI':'Mute SAI'}</button>}
   {founder&&founderScope&&<FounderReview key={founderScope.session} active={founderIntent&&ready} lesson={lesson} guideText={guideText} close={()=>setReview(false)} {...founderScope}/>}
   {ready&&<div className="sai-participant-actions"><button className="sai-participant-primary" disabled={!prefilled||completionPending} onClick={()=>void completeParticipant()}>Finish session</button><button disabled={completionPending} onClick={end}>Pause and return later</button></div>}
