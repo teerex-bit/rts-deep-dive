@@ -48,7 +48,7 @@ export function BufferProbe({trustedOrigin}:{trustedOrigin:string}){
   if(busy||!audio.current||window.location.origin!==trustedOrigin)return;
   setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);
   parts.current=[];entries.current=[];remote.current=false;closed.current=false;closing.current=false;startTime.current=0;token.current='';
-  let sent=0,opening=true,heard=false,earlyUnconfirmed=false;let target:MediaStreamAudioDestinationNode|undefined;let stage='audio context';
+  let sent=0,opening=true,heard=false,prefillStarted=false,earlyUnconfirmed=false;let target:MediaStreamAudioDestinationNode|undefined;let stage='audio context';
   try{
    ctx.current=new AudioContext();await ctx.current.resume();target=ctx.current.createMediaStreamDestination();
    stage=automated?'silent verification input':'microphone access';
@@ -64,20 +64,27 @@ export function BufferProbe({trustedOrigin}:{trustedOrigin:string}){
    pc.addEventListener('iceconnectionstatechange',()=>{if(!closed.current)log('ice',pc.iceConnectionState)});
    pc.addEventListener('connectionstatechange',()=>{if(!closed.current)log('peer',pc.connectionState)});
    pc.addEventListener('icegatheringstatechange',()=>{if(!closed.current)log('gathering',pc.iceGatheringState)});
+   function beginPrefill(){
+    if(!startTime.current||!heard||prefillStarted||closed.current||closing.current)return;
+    prefillStarted=true;setStatus('Connected — loading approved Awaken');
+    void (async()=>{try{
+     const response=await request('prefill',{token:token.current});
+     if(closed.current||closing.current)return;
+     log('buffer',{kind:'complete Awaken preloaded',acknowledged:response.count});
+     setStatus(automated?'Ready — verification will close shortly':'Ready — ask SAI to begin Awaken');
+     if(automated)window.setTimeout(end,15000);
+    }catch{if(!closed.current&&!closing.current){log('buffer','Prefill failed; no full Awaken claim');end()}}})();
+   }
    const h=await openNativeLive({peer:peer.current,stream:mic.current,audio:audio.current,deadlineMs:automated?75000:1820000,
     exchange:async sdp=>{const response=await request('start',{sdp,verification:automated});token.current=response.token;return response},
     onStage:s=>{stage=s;log('stage',s);setStatus(s+'…')},
     onMedia:s=>{log('media',s);if(!remote.current&&audio.current?.srcObject instanceof MediaStream&&ctx.current&&target){ctx.current.createMediaStreamSource(audio.current.srcObject).connect(target);remote.current=true;log('recording','remote and microphone tracks connected')}},
     onEvent:e=>{
      if(e.type==='session.started'){
-      startTime.current=performance.now();setReady(true);setStatus('Connected — loading approved Awaken');log('session','provider confirmed started');
-      void (async()=>{try{
-       const response=await request('prefill',{token:token.current});
-       if(closed.current||closing.current)return;
-       log('buffer',{kind:'complete Awaken preloaded',acknowledged:response.count});
-       setStatus(automated?'Ready — verification will close shortly':'Ready — ask SAI to begin Awaken');
-       if(automated)window.setTimeout(end,15000);
-      }catch{if(!closed.current&&!closing.current){log('buffer','Prefill failed; no full Awaken claim');end()}}})();
+      if(startTime.current)return;
+      startTime.current=performance.now();setReady(true);setStatus('Connected — waiting for SAI greeting');log('session','provider confirmed started');
+      beginPrefill();
+      window.setTimeout(()=>{if(!heard&&!closed.current&&!closing.current){log('speech','No provider greeting received; closing without claiming readiness');end()}},45000);
       timer.current=window.setInterval(()=>{
        if(closed.current||closing.current)return;
        const seconds=at();setElapsed(seconds);
@@ -89,7 +96,7 @@ export function BufferProbe({trustedOrigin}:{trustedOrigin:string}){
       },1000);
      }else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta'){
       entries.current.push({seconds:at(),kind:e.type,detail:e.delta});
-      if(e.type==='session.output_transcript.delta'&&!heard){heard=true;log('speech','SAI output transcript received')}
+      if(e.type==='session.output_transcript.delta'&&!heard){heard=true;log('speech','SAI output transcript received');beginPrefill()}
      }
      else if(e.type==='session.unconfirmed'&&opening&&!startTime.current){earlyUnconfirmed=true;log('transport','closed before provider confirmed start')}
      else if(e.type==='session.unconfirmed')void recover(startTime.current?'Live connection interrupted':'Connection ended before provider readiness');
