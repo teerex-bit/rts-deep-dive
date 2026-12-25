@@ -1,4 +1,5 @@
 import {createHmac,randomUUID} from 'node:crypto';
+import {openFounderSession,closeFounderSession} from '../../../../../server/services/founder-review-session';
 import {waitUntil} from '@vercel/functions';
 import WebSocket from 'ws';
 import {privatePilotConfig,verifiedPrivateActor,type PrivatePilotConfig} from '../../../../../server/services/agent-x-private-config';
@@ -147,7 +148,7 @@ function arm(config:PrivatePilotConfig,claim:ProbeClaim,req:Request){
    const r=await fetch(config.trustedOrigin+route,{method:'POST',headers,body:JSON.stringify({action:'guard',token}),signal:AbortSignal.timeout(12000),cache:'no-store'});
    return r.status===202
   },
-  close:id=>closeSession(config,id),
+  close:async id=>{await closeFounderSession(config,claim.actorId,id).catch(()=>{});await closeSession(config,id)},
   report:status=>console.info('SAI_BUFFER_PROBE_GUARD',status)
  }));
 }
@@ -220,6 +221,7 @@ export async function POST(req:Request){
     if(!reached)return judgeUnavailable?respond({kind:'verification_unavailable'},503):respond({kind:'not_ready'},409);
     // Confirmation is explicitly initiated by the participant while the
     // provider is live. A timeout or ordinary End conversation never saves.
+    await closeFounderSession(config,actor,claim.sessionId).catch(()=>{});
     try{await closeSession(config,claim.sessionId)}catch{return respond({kind:'close_unconfirmed'},503)}
     if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
     const current=participantState;
@@ -241,7 +243,7 @@ export async function POST(req:Request){
  if(b?.action==='close'){
   const claim=readProbeClaim(b.token,clientSecret);
   if(!claim||claim.actorId!==actor)return respond({kind:'forbidden'},403);
-  try{await closeSession(config,claim.sessionId);return respond({kind:'closed'})}catch{return respond({kind:'close_unconfirmed'},503)}
+  try{await closeFounderSession(config,actor,claim.sessionId).catch(()=>{});await closeSession(config,claim.sessionId);return respond({kind:'closed'})}catch{return respond({kind:'close_unconfirmed'},503)}
  }
  if(b?.action!=='start')return respond({kind:'invalid_input'},400);
  let sdp:string,source:Awaited<ReturnType<typeof readSession>>;
@@ -258,7 +260,7 @@ export async function POST(req:Request){
   payload.session.instructions='You are SAI, pronounced sigh, the live RTS formation guide. This is a private spoken test of the selected RTS session with a real participant. Speak warmly and naturally. Wait for the complete approved session source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once ready, wait for the participant to ask to begin. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
   const next=agentXSessions[agentXSessions.findIndex(s=>s.key===key)+1]?.key??null;
   payload.session.instructions+=' '+formationRecoveryInstruction(key,next,selected.practiceAfter);
-  if(user.email?.trim().toLowerCase()===config.email)payload.session.instructions+=" You are speaking with the verified founder account. If the participant explicitly says Founder correction, interrupt the authored teaching and discuss the issue conversationally. The application separately requires a private passcode; never ask for a code aloud or affirm an unlock or saved correction. Offer precise wording for a proposed correction; do not apply, promote, or alter any approved source during review. The founder can explicitly save a proposal in the app for later review. When the founder says the standalone command Continue, end the correction discussion and resume the interrupted authored teaching at the last reliable complete sentence, without skipping. The spoken phrase alone authorizes no writes.";
+  if(user.email?.trim().toLowerCase()===config.email)payload.session.instructions+=" You are speaking with the verified founder account. If the participant explicitly says Founder correction, interrupt the authored teaching and discuss the issue conversationally. The application may prompt for a privately typed passcode once per live session; direct the founder to the on-screen control if needed, never ask for the code aloud or affirm an unlock or saved correction. Continue ends discussion, not session authorization. Offer precise wording for a proposed correction; do not apply, promote, or alter any approved source during review. The founder can explicitly save a proposal in the app for later review. When the founder says the standalone command Continue, end the correction discussion and resume the interrupted authored teaching at the last reliable complete sentence, without skipping. The spoken phrase alone authorizes no writes.";
   if(participant)payload.session.instructions=payload.session.instructions.replace('This is a private spoken test of the selected RTS session with a real participant.','This is the participant’s private live Formation journey.').replace('Do not invent participant responses or claim participant progress has been saved.','Do not invent participant responses or claim participant progress has been saved. Invite the participant to finish only when the complete authored session and ensuing questions conclude.');
   payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:participantState?.mode==='welcome-back-and-restart'?'Welcome the participant back, say you are preparing their unfinished session, then listen. Do not begin before the protected source is ready.':'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
   dispatch=true;
@@ -269,7 +271,8 @@ export async function POST(req:Request){
   if(verification)waitUntil(new Promise(resolve=>setTimeout(resolve,90000)).then(async()=>{try{await closeSession(config,a.sessionId);console.info('SAI_SHORT_VERIFICATION_CLOSE_CONFIRMED')}catch{console.info('SAI_SHORT_VERIFICATION_CLOSE_UNCONFIRMED')}}));
   else arm(config,claim,req);
   console.info('SAI_BUFFER_PROBE_STARTED',verification?'short':'full');
-  return respond({sdp:a.sdp,token:makeProbeClaim(claim,clientSecret),durationMs:verification?75000:PROBE_DURATION_MS},201)
+  const founderSession=participant&&!verification&&recordingId&&user.email?.trim().toLowerCase()===config.email?await openFounderSession(config,actor,a.sessionId,recordingId,startedAt+PROBE_DURATION_MS).catch(()=>null):null;
+  return respond({sdp:a.sdp,token:makeProbeClaim(claim,clientSecret),durationMs:verification?75000:PROBE_DURATION_MS,founderSession},201)
  }catch{return respond({kind:'unavailable'},503)}
  finally{
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);

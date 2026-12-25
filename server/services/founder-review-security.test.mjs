@@ -6,3 +6,18 @@ test('salted password verifier rejects wrong or malformed input',()=>{const salt
 test('grant digest accepts only fixed-length opaque tokens',()=>{const t='a'.repeat(64);assert.match(founderGrantHash(t),/^[a-f0-9]{64}$/);assert.notEqual(founderGrantHash(t),t);assert.equal(founderGrantHash('bad'),null)});
 
 test('enrollment verifier expires and binds the one-time token',()=>{const token='a'.repeat(64),now=1798215333391;const config=founderGrantHash(token)+':'+(now+1000);assert.equal(verifyFounderEnrollment(token,config,now),true);assert.equal(verifyFounderEnrollment(token,config,now+1000),false);assert.equal(verifyFounderEnrollment('b'.repeat(64),config,now),false);assert.equal(verifyFounderPasscode('synthetic-only-passcode',createFounderHash('synthetic-only-passcode')),true)});
+
+import {founderSessionKey,founderSessionMarker,founderSessionMatches,founderSessionGrantMatches} from './founder-review-security.mjs';
+test('grant stays bound to one active founder live session, not correction panel',()=>{
+ const token='a'.repeat(64),record='12345678-1234-4234-8234-123456789abc',key=founderSessionKey('test-secret','founder','session-a'),other=founderSessionKey('test-secret','founder','session-b'),marker=founderSessionMarker(key,record),state={active:true,grant_hash:marker+founderGrantHash(token)};
+ for(let i=0;i<3;i++)assert.equal(founderSessionGrantMatches(marker,state,true,token),true);
+ assert.equal(founderSessionGrantMatches(founderSessionMarker(other,record),state,true,token),false);
+ assert.equal(founderSessionGrantMatches(marker,{...state,active:false},true,token),false);
+ assert.equal(founderSessionGrantMatches(marker,state,false,token),false);
+ assert.equal(founderSessionGrantMatches(marker,{active:true,grant_hash:null},true,token),false);
+ assert.equal(founderSessionGrantMatches(marker,{active:true,grant_hash:marker},true,token),false);
+ assert.equal(founderSessionGrantMatches(marker,state,true,'b'.repeat(64)),false);
+ assert.equal(founderSessionMatches(marker,{active:true,grant_hash:marker},true),true);
+ assert.notEqual(key,founderSessionKey('test-secret','other','session-a'));
+ assert.equal(founderSessionMarker(key,'not-a-recording'),null);
+});

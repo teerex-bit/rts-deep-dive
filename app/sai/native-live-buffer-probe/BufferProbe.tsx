@@ -11,15 +11,17 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  const token=useRef(''),startTime=useRef(0),timer=useRef<number|null>(null),parts=useRef<Blob[]>([]),entries=useRef<{seconds:number;kind:string;detail:unknown}[]>([]),remote=useRef(false),closed=useRef(false),closing=useRef(false),mounted=useRef(true);
  const [busy,setBusy]=useState(false),[status,setStatus]=useState('Not started'),[logs,setLogs]=useState<string[]>([]),[elapsed,setElapsed]=useState(0),[recording,setRecording]=useState(''),[transcript,setTranscript]=useState(''),[ready,setReady]=useState(false);
  const [speakerMuted,setSpeakerMuted]=useState(false),[guideText,setGuideText]=useState(''),[founderIntent,setFounderIntent]=useState(false);
+ const founderSession=useRef<{session:string;recordingId:string}|null>(null),[founderScope,setFounderScope]=useState<{session:string;recordingId:string}|null>(null);
+ function endFounder(){const scope=founderSession.current;founderSession.current=null;if(mounted.current)setFounderScope(null);if(scope)void fetch('/api/agent-x/private/founder-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'end',intent:'Founder correction',...scope}),cache:'no-store',keepalive:true}).catch(()=>{});}
  const inputSpeech=useRef(''),inputTimer=useRef<number|null>(null),lastInputAt=useRef(0),reviewOpen=useRef(false);
  function setReview(open:boolean){reviewOpen.current=open;setFounderIntent(open);}
  function toggleSpeaker(){if(!audio.current)return;const next=!audio.current.muted;audio.current.muted=next;setSpeakerMuted(next);}
  function founderInput(delta:string){
-  if(!founder)return;
+  if(!founder||!founderSession.current||closed.current||closing.current)return;
   const now=performance.now();if(now-lastInputAt.current>2200)inputSpeech.current='';lastInputAt.current=now;
   inputSpeech.current=(inputSpeech.current+delta).slice(-256);
   if(inputTimer.current!==null)window.clearTimeout(inputTimer.current);
-  inputTimer.current=window.setTimeout(()=>{const phrase=inputSpeech.current.trim().toLowerCase().replace(/[.!?]+$/,'');if(!reviewOpen.current&&/\bfounder correction\b/.test(phrase))setReview(true);else if(reviewOpen.current&&phrase==='continue')setReview(false);inputSpeech.current='';},850);
+  inputTimer.current=window.setTimeout(()=>{const phrase=inputSpeech.current.trim().toLowerCase().replace(/[.!?]+$/,'');if(!founderSession.current||closed.current||closing.current){inputSpeech.current='';return;}if(!reviewOpen.current&&/\bfounder correction\b/.test(phrase))setReview(true);else if(reviewOpen.current&&phrase==='continue')setReview(false);inputSpeech.current='';},850);
  }
  const backup=useRef<RecordingBackup|null>(null);
  const stopped=useRef<Promise<void>>(Promise.resolve()),completing=useRef(false);
@@ -31,7 +33,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  function log(kind:string,detail:unknown){entries.current.push({seconds:at(),kind,detail});if(mounted.current)setLogs(x=>[...x,at()+'s — '+kind+': '+(typeof detail==='string'?detail:JSON.stringify(detail))]);}
  function stopTimer(){if(timer.current!==null){window.clearInterval(timer.current);timer.current=null}}
  function finish(reason:string){
-  if(closed.current)return;closed.current=true;stopTimer();log('terminal',reason);
+  if(closed.current)return;closed.current=true;endFounder();stopTimer();log('terminal',reason);
   if(rec.current?.state==='recording')rec.current.stop();
   if(mounted.current){setReview(false);setStatus(reason);setBusy(false);setReady(false);setPrefilled(false);setTranscript(URL.createObjectURL(new Blob([JSON.stringify(entries.current,null,2)],{type:'application/json'})));}
   mic.current?.getTracks().forEach(t=>t.stop());void ctx.current?.close().catch(()=>{});
@@ -55,14 +57,14 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  }
  async function recover(reason:string){
   if(closed.current)return;
-  closing.current=true;
+  closing.current=true;endFounder();
   if(!token.current){finish(reason);return}
   setStatus('Closing interrupted session…');log('transport',reason);
   try{await request('close',{token:token.current});log('closure','provider confirmed via server');finish(reason+' — provider confirmed closed')}
   catch{finish(reason+' — provider closure unconfirmed')}
  }
- function end(){if(closing.current||closed.current||completing.current)return;closing.current=true;handle.current?.close();setStatus('Closing live session…');}
- useEffect(()=>{mounted.current=true;void restore();const checkpoint=()=>{if(rec.current?.state==='recording')try{rec.current.requestData()}catch{}};window.addEventListener('pagehide',checkpoint);document.addEventListener('visibilitychange',checkpoint);return()=>{window.removeEventListener('pagehide',checkpoint);document.removeEventListener('visibilitychange',checkpoint);mounted.current=false;if(inputTimer.current!==null)window.clearTimeout(inputTimer.current);stopTimer();handle.current?.close();if(rec.current?.state==='recording')rec.current.stop();mic.current?.getTracks().forEach(t=>t.stop());void ctx.current?.close().catch(()=>{});}},[]);
+ function end(){if(closing.current||closed.current||completing.current)return;closing.current=true;endFounder();handle.current?.close();setStatus('Closing live session…');}
+ useEffect(()=>{mounted.current=true;void restore();const unload=()=>endFounder();window.addEventListener('pagehide',unload);const checkpoint=()=>{if(rec.current?.state==='recording')try{rec.current.requestData()}catch{}};window.addEventListener('pagehide',checkpoint);document.addEventListener('visibilitychange',checkpoint);return()=>{window.removeEventListener('pagehide',checkpoint);document.removeEventListener('visibilitychange',checkpoint);mounted.current=false;window.removeEventListener('pagehide',unload);endFounder();if(inputTimer.current!==null)window.clearTimeout(inputTimer.current);stopTimer();handle.current?.close();if(rec.current?.state==='recording')rec.current.stop();mic.current?.getTracks().forEach(t=>t.stop());void ctx.current?.close().catch(()=>{});}},[]);
  async function completeParticipant(){
   if(!participant||!prefilled||closed.current||closing.current||completing.current||!backup.current||rec.current?.state!=='recording')return;
   completing.current=true;setCompletionPending(true);setCompletionNotice('Checking the session’s closing passage…');
@@ -82,7 +84,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  }
  async function start(automated=false){
   if(busy||!audio.current||window.location.origin!==trustedOrigin)return;
-  setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);setPrefilled(false);setCompletionNotice('');setGuideText('');setReview(false);
+  setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);setPrefilled(false);setCompletionNotice('');setGuideText('');endFounder();setReview(false);
   parts.current=[];entries.current=[];backup.current=null;remote.current=false;closed.current=false;closing.current=false;startTime.current=0;token.current='';
   let sent=0,opening=true,heard=false,prefillStarted=false,earlyUnconfirmed=false;let target:MediaStreamAudioDestinationNode|undefined;let stage='audio context';
   try{
@@ -115,7 +117,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
     }catch{if(!closed.current&&!closing.current){log('buffer','Prefill failed; no complete source claim');end()}}})();
    }
    const h=await openNativeLive({peer:peer.current,stream:mic.current,audio:audio.current,deadlineMs:automated?75000:1820000,
-    exchange:async sdp=>{const response=await request('start',{sdp,verification:automated});token.current=response.token;return response},
+    exchange:async sdp=>{const response=await request('start',{sdp,verification:automated});token.current=response.token;if(founder&&response.founderSession&&backup.current?.id){const scope={session:response.founderSession,recordingId:backup.current.id};founderSession.current=scope;setFounderScope(scope);if(closed.current||closing.current)endFounder();}return response},
     onStage:s=>{stage=s;log('stage',s);setStatus(s+'…')},
     onMedia:s=>{log('media',s);if(!remote.current&&audio.current?.srcObject instanceof MediaStream&&ctx.current&&target){ctx.current.createMediaStreamSource(audio.current.srcObject).connect(target);remote.current=true;log('recording','remote and microphone tracks connected')}},
     onEvent:e=>{
@@ -163,7 +165,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
   <audio ref={audio} autoPlay controls={false} muted={speakerMuted}/>
   {guideText&&<div className="sai-live-text" role="region" aria-label="SAI live speech transcript">{guideText}</div>}
   {ready&&<button type="button" aria-pressed={speakerMuted} onClick={toggleSpeaker}>{speakerMuted?'Unmute SAI':'Mute SAI'}</button>}
-  {founder&&<FounderReview active={founderIntent} lesson={lesson} guideText={guideText} close={()=>setReview(false)}/>}
+  {founder&&founderScope&&<FounderReview key={founderScope.session} active={founderIntent&&ready} lesson={lesson} guideText={guideText} close={()=>setReview(false)} {...founderScope}/>}
   {ready&&<div className="sai-participant-actions"><button className="sai-participant-primary" disabled={!prefilled||completionPending} onClick={()=>void completeParticipant()}>Finish session</button><button disabled={completionPending} onClick={end}>Pause and return later</button></div>}
   {completionNotice&&<p role="status">{completionNotice}</p>}
   {!busy&&(recording||transcript)&&<a className="sai-participant-primary" href="/sai/formation">Return to your journey</a>}
