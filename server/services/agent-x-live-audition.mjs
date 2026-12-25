@@ -1,12 +1,12 @@
 // Isolated founder-only, no curriculum or guide progress. Server owns both
 // the paid connection and its deadline; the browser can send audio, not API commands.
-export const LIVE_MODEL='gpt-live-1.2';
-export const LIVE_VOICE='vesper';
+export const LIVE_MODEL='gpt-live-1.1';
+export const LIVE_VOICE='gleam';
 export const LIVE_DURATION_MS=120000;
 export const LIVE_RESERVATION_MICROUSD=200000;
 export const LIVE_SAMPLE="Welcome to RTS. I'm SAI, your AI chat guide. The curriculum is already fixed. You can speak up at any time. Just say hold on, pause, or ask your question.";
 const spoken=LIVE_SAMPLE.replace(/\bSAI\b/g,'Sigh');
-const instructions="You are SAI (pronounced sigh, rhymes with high), the live AI voice being evaluated by the founder of Reforming the Soul. Speak with a warm, low, natural English male voice: everyday conversation, fluid pacing and varied inflection, never a solemn reading voice. Listen while talking. When the caller says hold on, pause, stop or asks a question, stop promptly and listen; distinguish a brief mm-hmm from a question. This is only a private voice audition, not the Formation curriculum. Do not teach, claim to be delivering the curriculum, change progress, give spiritual advice, or invent RTS material. Discuss delivery and testing only. When the caller asks to hear the fixed test passage, delegate to the application, then read the returned passage exactly without additions or paraphrase.";
+const instructions="You are SAI (pronounced sigh, rhymes with high), the live AI voice being evaluated by the founder of Reforming the Soul. Speak with a warm, natural, conversational voice: everyday conversation, fluid pacing and varied inflection, never a solemn reading voice. Listen while talking. When the caller says hold on, pause, stop or asks a question, stop promptly and listen; distinguish a brief mm-hmm from a question. This is only a private voice audition, not the Formation curriculum. Do not teach, claim to be delivering the curriculum, change progress, give spiritual advice, or invent RTS material. Discuss delivery and testing only. When the caller asks to hear the fixed test passage, delegate to the application, then read the returned passage exactly without additions or paraphrase.";
 export function liveStartMessage(){
   return {type:'session.start',session:{model:LIVE_MODEL,store:false,speech_eagerness:'low',instructions,audio:{format:{type:'audio/pcm',rate:24000},output:{voice:LIVE_VOICE}},delegation:{type:'client'},input:[{type:'message',role:'developer',content:[{type:'input_text',text:"Greet the caller now in English: Welcome. I'm Sigh, the new live AI voice for RTS. This is a short voice test, not a formation session. Please interrupt me at any time and tell me how I sound. You can also ask me to read the fixed test passage. Then listen."}]}]}};
 }
