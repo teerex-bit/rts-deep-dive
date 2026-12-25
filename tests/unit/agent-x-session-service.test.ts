@@ -66,13 +66,20 @@ describe('authenticated Agent X session opening', () => {
       kind: 'ready', source: { sessionKey: 'see-yourself' },
     });
   });
-  it('does not invent an unlock duration for the See God practice', async () => {
+  it('honors the founder-approved 24-hour See God Clearly practice before Become', async () => {
     const { repository, complete } = fixture();
     const earlier = new Date('2026-12-01T00:00:00Z');
-    for (const session of ['introduction','awaken','see-yourself','see-god'] as const) complete(session, earlier);
-    expect(await openAgentXSession({ repository, sources, actorClient: actorClient(id), now: () => new Date('2026-12-21').getTime() }))
-      .toEqual({ kind: 'practice_pending', after: 'see-god', unlockAt: null });
+    const completedAt = new Date('2026-12-21T15:00:00Z');
+    for (const session of ['introduction','awaken','see-yourself'] as const) complete(session, earlier);
+    complete('see-god', completedAt);
+    const dep = { repository, sources, actorClient: actorClient(id) };
+    expect(await openAgentXSession({ ...dep, now: () => completedAt.getTime() + 86_400_000 - 1 })).toEqual({
+      kind: 'practice_pending', after: 'see-god', unlockAt: '2026-12-22T15:00:00.000Z',
+    });
     expect(repository.save).not.toHaveBeenCalled();
+    expect(await openAgentXSession({ ...dep, now: () => completedAt.getTime() + 86_400_000 })).toMatchObject({
+      kind: 'ready', source: { sessionKey: 'become-first' },
+    });
   });
   it('does not write progress when the approved source is invalid', async () => {
     const { repository } = fixture();

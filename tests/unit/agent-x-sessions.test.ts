@@ -7,6 +7,7 @@ describe('Agent X marked sessions',()=>{
  });
  it('preserves the authored practice boundary and next session',()=>{
   expect(sessionReturn('awaken','completed')).toMatchObject({kind:'completed',next:{key:'see-yourself'},practiceAfter:'24h'});
+  expect(sessionReturn('see-god','completed')).toMatchObject({kind:'completed',next:{key:'become-first'},practiceAfter:'24h'});
   expect(sessionReturn('become-first','completed')).toMatchObject({next:{key:'become-second'},practiceAfter:'24h'});
   expect(sessionReturn('join','completed')).toMatchObject({next:null});
  });

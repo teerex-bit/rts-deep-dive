@@ -47,12 +47,6 @@ export async function openAgentXSession(dependencies: Dependencies = {}): Promis
         const unlockAt = checkpoint.completedAt.getTime() + dayMs;
         if (now() < unlockAt) return { kind: 'practice_pending', after: source.sessionKey, unlockAt: new Date(unlockAt).toISOString() };
       }
-      // See God Clearly specifies "over the next few days" but provides no
-      // precise application unlock interval. Do not guess one or silently skip
-      // the authored practice. Resolve this with the founder before live release.
-      if (source.practiceAfter === 'authored-practice') {
-        return { kind: 'practice_pending', after: source.sessionKey, unlockAt: null };
-      }
       continue;
     }
     if (checkpoint?.state === 'active') {
