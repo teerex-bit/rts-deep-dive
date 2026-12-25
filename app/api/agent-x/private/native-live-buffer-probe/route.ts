@@ -272,6 +272,7 @@ export async function POST(req:Request){
  const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+$2::bigint where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=$2::bigint returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',$2::bigint from claimed returning id",[reservation,amount]);
  if(q.rowCount!==1)return respond({kind:'budget_blocked'},403);
  let dispatch=false;
+ let stage='prepare';
  try{
   if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
   const payload=nativeLiveConfig({sdp,voice:'gleam',approvedExcerpt:source.first.slice(0,500)});
@@ -294,10 +295,32 @@ export async function POST(req:Request){
   if(user.email?.trim().toLowerCase()===config.email)payload.session.instructions+=" You are speaking with the verified founder account. If the participant explicitly says Founder correction, interrupt the authored teaching and discuss the issue conversationally. The application may prompt for a privately typed passcode once per live session; direct the founder to the on-screen control if needed, never ask for the code aloud or affirm an unlock or saved correction. Continue ends discussion, not session authorization. Offer precise wording for a proposed correction; do not apply, promote, or alter any approved source during review. The founder can explicitly save a proposal in the app for later review. When the founder says the standalone command Continue, end the correction discussion and resume the interrupted authored teaching at the last reliable complete sentence, without skipping. The spoken phrase alone authorizes no writes.";
   if(participant)payload.session.instructions=payload.session.instructions.replace('This is a private spoken test of the selected RTS session with a real participant.','This is the participant’s private live Formation journey.').replace('Do not invent participant responses or claim participant progress has been saved.','Do not invent participant responses or claim participant progress has been saved. Invite the participant to finish only when the complete authored session and ensuing questions conclude.');
   payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:participantState?.mode==='welcome-back-and-restart'?'Welcome the participant back, say you are preparing their unfinished session, then listen. Do not begin before the protected source is ready.':'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
+  stage='provider_request';
   dispatch=true;
   const r=await fetch('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
-  if(r.status!==201)throw Error('provider start failed');
-  const a=nativeLiveAnswer(await r.json());const startedAt=Date.now();
+  const safeField=(value:unknown)=>typeof value==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(value)?value:'unknown';
+  const requestId=safeField(r.headers.get('x-request-id'));
+  if(r.status!==201){
+   const body=await r.json().catch(()=>null);
+   const error=body?.error;
+   const message=typeof error?.message==='string'?error.message:'';
+   // Log categorical diagnostic data only, not raw provider text, source, SDP or secrets.
+   const category=/quota|billing|credit/i.test(message)?'quota':/rate.limit|too many|overload/i.test(message)?'rate_or_capacity':/concurren|already.*session|active.session/i.test(message)?'concurrency':/token|context.length/i.test(message)?'context_bound':/sdp|webrtc|transport/i.test(message)?'transport':/invalid|unsupported|required/i.test(message)?'invalid_request':/unavailable|temporar|timeout/i.test(message)?'temporary_unavailable':'unclassified';
+   console.warn('SAI_LIVE_START_REJECTED',JSON.stringify({lesson:key,status:r.status,code:safeField(error?.code),type:safeField(error?.type),param:safeField(error?.param),category,requestId}));
+   return respond({kind:'provider_rejected'},503);
+  }
+  stage='provider_answer';
+  const raw=await r.json();
+  let a:ReturnType<typeof nativeLiveAnswer>;
+  try{a=nativeLiveAnswer(raw);}
+  catch(e){
+   console.warn('SAI_LIVE_START_INVALID_ANSWER',JSON.stringify({lesson:key,status:r.status,requestId}));
+   const id=raw?.session?.id;
+   if(typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id))await closeSession(config,id).catch(()=>{});
+   throw e;
+  }
+  const startedAt=Date.now();
+  stage='guard_start';
   const claim={sessionId:a.sessionId,actorId:actor,startedAt,deadline:startedAt+PROBE_GUARD_MS};
   if(verification)waitUntil(new Promise(resolve=>setTimeout(resolve,90000)).then(async()=>{try{await closeSession(config,a.sessionId);console.info('SAI_SHORT_VERIFICATION_CLOSE_CONFIRMED')}catch{console.info('SAI_SHORT_VERIFICATION_CLOSE_UNCONFIRMED')}}));
   else {
@@ -308,7 +331,7 @@ export async function POST(req:Request){
   console.info('SAI_BUFFER_PROBE_STARTED',verification?'short':'full');
   const founderSession=participant&&!verification&&recordingId&&user.email?.trim().toLowerCase()===config.email?await openFounderSession(config,actor,a.sessionId,recordingId,startedAt+PROBE_DURATION_MS).catch(()=>null):null;
   return respond({sdp:a.sdp,token:makeProbeClaim(claim,clientSecret),guardToken:verification?null:recordingGuardToken(config,{...claim,recordingId:recordingId!}),durationMs:verification?75000:PROBE_DURATION_MS,founderSession},201)
- }catch{return respond({kind:'unavailable'},503)}
+ }catch(e){console.warn('SAI_LIVE_START_FAILED',JSON.stringify({lesson:key,stage,name:e instanceof Error&&/^[a-zA-Z0-9_]{1,80}$/.test(e.name)?e.name:'unknown',code:safeErrorCode(e)}));return respond({kind:'unavailable'},503)}
  finally{
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);
  }
