@@ -72,7 +72,15 @@ async function verifySourceVoice(config:PrivatePilotConfig,source:Awaited<Return
    try{
     const e=JSON.parse(raw.toString());
     if(e.type==='session.closed'){const seconds=e.usage?.seconds;finish(true,typeof seconds==='number'&&Number.isFinite(seconds)?seconds:null);return}
-    if(e.type==='error'){failed=true;phase='provider error during '+phase;close();return}
+    if(e.type==='error'){
+     failed=true;
+     const code=typeof e.error?.code==='string'&&/^[a-z0-9_.-]{1,80}$/i.test(e.error.code)?e.error.code:'unknown';
+     const message=typeof e.error?.message==='string'?e.error.message:'';
+     const classifications=[['token limit',/token|500/i],['unsupported command',/unsupported|not supported|not allow|unknown event/i],['session state',/session.*(?:not|closed|inactive|ready|running)|not.*session/i],['invalid input',/invalid|malformed|missing|required/i],['rate limit',/rate|quota|budget/i]];
+     const classification=classifications.find(([,pattern])=>(pattern as RegExp).test(message))?.[0]||'unclassified';
+     phase='provider error during '+phase+' ('+code+'; '+classification+')';
+     close();return
+    }
     if(closing)return;
     if(e.type==='session.started'&&!started){started=true;sendNext();return}
     if(e.client_event_id===pending&&(e.type==='session.thinking.appended'||e.type==='session.instructions.appended')){
