@@ -37,6 +37,55 @@ async function closeSession(config:PrivatePilotConfig,id:string){
   socket.on('close',()=>finish(false));socket.on('error',()=>finish(false));
  });
 }
+async function verifySourceVoice(config:PrivatePilotConfig,source:Awaited<ReturnType<typeof readAwaken>>){
+ const sentence=(source.first.match(/^[^.!?]+[.!?]/)?.[0]||source.first).slice(0,160).trim();
+ const norm=(s:string)=>s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+ const sample=norm(sentence);
+ return await new Promise<{ok:boolean;acknowledged:number;audioBytes:number;closed:boolean;phase:string;seconds:number|null}>(resolve=>{
+  const socket=new WebSocket('wss://api.openai.com/v1/live/sessions',{headers:{Authorization:'Bearer '+config.apiKey},handshakeTimeout:10000,maxPayload:1024*1024,perMessageDeflate:false});
+  let started=false,finished=false,closing=false,failed=false,phase='connect',index=0,pending='',spoken='',rawSpoken='',audioBytes=0,verificationSent=false,verificationAck=false,drain:ReturnType<typeof setTimeout>|undefined;
+  const finish=(closed:boolean,seconds:number|null=null)=>{
+   if(finished)return;finished=true;clearTimeout(deadline);clearTimeout(drain);try{socket.terminate()}catch{}
+   resolve({ok:closed&&!failed&&index===source.commands.length&&verificationAck&&audioBytes>=2400&&spoken.includes(sample),acknowledged:index,audioBytes,closed,phase,seconds});
+  };
+  const close=()=>{
+   if(finished||closing)return;closing=true;
+   if(!started){finish(false);return}
+   try{socket.send(JSON.stringify({type:'session.close'}));drain=setTimeout(()=>finish(false),10000)}catch{finish(false)}
+  };
+  const deadline=setTimeout(()=>{failed=true;close()},45000);
+  const sendNext=()=>{
+   if(closing||finished)return;
+   const c=source.commands[index];
+   pending=randomUUID();
+   if(c){phase='prefill';socket.send(JSON.stringify({...c,event_id:pending}));return}
+   phase='voice';verificationSent=true;
+   socket.send(JSON.stringify({type:'session.instructions.append',event_id:pending,delegation_id:null,content:'This is a technical verification, without a participant. Read exactly the following approved Awaken opening sentence aloud now, then stay silent: <say>'+sentence+'</say>'}));
+  };
+  const check=()=>{if(verificationAck&&audioBytes>=2400&&spoken.includes(sample))close()};
+  socket.on('open',()=>{
+   phase='start';
+   try{socket.send(JSON.stringify({type:'session.start',event_id:randomUUID(),session:{model:'gpt-live-1.1',store:false,instructions:'You are SAI, the RTS live formation guide, using approved Awaken source only. This is an operator verification with no participant. Wait quietly for the technical verification instruction.',audio:{format:{type:'audio/pcm',rate:24000},output:{voice:'vesper'}},delegation:{type:'client'}}}))}catch{failed=true;close()}
+  });
+  socket.on('message',(raw,binary)=>{
+   if(finished||binary)return;
+   try{
+    const e=JSON.parse(raw.toString());
+    if(e.type==='session.closed'){const seconds=e.usage?.seconds;finish(true,typeof seconds==='number'&&Number.isFinite(seconds)?seconds:null);return}
+    if(e.type==='error'){failed=true;phase='provider error during '+phase;close();return}
+    if(closing)return;
+    if(e.type==='session.started'&&!started){started=true;sendNext();return}
+    if(e.client_event_id===pending&&(e.type==='session.thinking.appended'||e.type==='session.instructions.appended')){
+     if(!verificationSent){index++;sendNext()}else{verificationAck=true;check()}return
+    }
+    if(verificationSent&&e.type==='session.output_audio.delta'&&typeof e.delta==='string'){audioBytes+=Buffer.from(e.delta,'base64').length;check()}
+    if(verificationSent&&e.type==='session.output_transcript.delta'&&typeof e.delta==='string'){rawSpoken=(rawSpoken+e.delta).slice(-4000);spoken=norm(rawSpoken);check()}
+   }catch{failed=true;close()}
+  });
+  socket.on('close',()=>finish(false));socket.on('error',()=>{failed=true;finish(false)});
+ });
+}
+
 function arm(config:PrivatePilotConfig,claim:ProbeClaim,req:Request){
  const token=makeProbeClaim(claim,secret(config,'guard'));
  const cookie=req.headers.get('cookie');
@@ -66,6 +115,22 @@ export async function POST(req:Request){
  if(!actor)return respond({kind:'authentication_required'},401);
  const user=await requireActor();
  if(user.id!==actor||user.email?.trim().toLowerCase()!==config.email)return respond({kind:'authentication_required'},401);
+ if(b?.action==='verify_source'){
+  let source:Awaited<ReturnType<typeof readAwaken>>;
+  try{source=await readAwaken(config)}catch{return respond({kind:'source_unavailable'},503)}
+  const reservation=randomUUID();
+  const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+250000 where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=250000 returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',250000 from claimed returning id",[reservation]);
+  if(q.rowCount!==1)return respond({kind:'budget_blocked'},403);
+  let dispatch=false,confirmed=false;
+  try{
+   if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
+   dispatch=true;
+   const result=await verifySourceVoice(config,source);confirmed=result.closed;
+   console.info('SAI_AWAKEN_SOURCE_VOICE_VERIFICATION',JSON.stringify(result));
+   return respond({kind:'source_voice_verification',...result});
+  }catch{return respond({kind:'unavailable'},503)}
+  finally{await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,!dispatch?'not_dispatched':confirmed?'success':'unknown']);}
+ }
  if(b?.action==='prefill'){
   const claim=readProbeClaim(b.token,secret(config,'client'));
   if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
@@ -84,8 +149,10 @@ export async function POST(req:Request){
  if(b?.action!=='start')return respond({kind:'invalid_input'},400);
  let sdp:string,source:Awaited<ReturnType<typeof readAwaken>>;
  try{sdp=nativeLiveOffer(b.sdp);source=await readAwaken(config)}catch{return respond({kind:'source_unavailable'},503)}
+ const verification=b.verification===true;
  const reservation=randomUUID();
- const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+1750000 where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=1750000 returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',1750000 from claimed returning id",[reservation]);
+ const amount=verification?250000:1750000;
+ const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+$2::bigint where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=$2::bigint returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',$2::bigint from claimed returning id",[reservation,amount]);
  if(q.rowCount!==1)return respond({kind:'budget_blocked'},403);
  let dispatch=false;
  try{
@@ -98,11 +165,13 @@ export async function POST(req:Request){
   if(r.status!==201)throw Error('provider start failed');
   const a=nativeLiveAnswer(await r.json());const startedAt=Date.now();
   const claim={sessionId:a.sessionId,actorId:actor,startedAt,deadline:startedAt+PROBE_GUARD_MS};
-  arm(config,claim,req);
-  console.info('SAI_BUFFER_PROBE_STARTED');
-  return respond({sdp:a.sdp,token:makeProbeClaim(claim,secret(config,'client')),durationMs:PROBE_DURATION_MS},201)
+  if(verification)waitUntil(new Promise(resolve=>setTimeout(resolve,90000)).then(async()=>{try{await closeSession(config,a.sessionId);console.info('SAI_SHORT_VERIFICATION_CLOSE_CONFIRMED')}catch{console.info('SAI_SHORT_VERIFICATION_CLOSE_UNCONFIRMED')}}));
+  else arm(config,claim,req);
+  console.info('SAI_BUFFER_PROBE_STARTED',verification?'short':'full');
+  return respond({sdp:a.sdp,token:makeProbeClaim(claim,secret(config,'client')),durationMs:verification?75000:PROBE_DURATION_MS},201)
  }catch{return respond({kind:'unavailable'},503)}
  finally{
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);
  }
 }
+
