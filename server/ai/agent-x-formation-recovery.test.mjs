@@ -15,3 +15,5 @@ for(const [key,next,gate,label,nextLabel] of sessions)test(key+' recovery contex
 });
 test('invalid session, next or gate fails closed',()=>{assert.throws(()=>formationRecoveryInstruction('bad',null,'none'));assert.throws(()=>formationRecoveryInstruction('join','bad','none'));assert.throws(()=>formationRecoveryInstruction('join',null,'invented'))});
 test('authored packet contents and command count are unchanged',()=>{const commands=formationPrefill('introduction',['Approved test passage.'],'none');assert.equal(commands.length,2);assert.ok(commands[0].content.endsWith('Approved test passage.'));});
+
+test('all guide paths use RTS attribution, no personal faith and honest referral',()=>{for(const [k,n,g] of sessions){const p=formationRecoveryInstruction(k,n,g);assert.match(p,/no personal theological beliefs/);assert.match(p,/Jesus Christ is the Son of God, Lord and Savior/);assert.match(p,/explicitly to RTS/);assert.match(p,/Contact Us/);assert.match(p,/Never invent a theological position/);}});

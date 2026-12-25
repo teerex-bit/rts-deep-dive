@@ -1,14 +1,26 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
+import {FounderReview} from './FounderReview';
 import {RecordingBackup,recoverLatest,recoverServer,syncRows,backupRequest,type BackupRow} from './backup';
 import {openNativeLive,nativeLiveMediaCounters,nativeLiveDiagnostic} from '../../../server/services/agent-x-native-live-client.mjs';
 type Handle={close:()=>void;readonly ready:boolean};
 const endpoint='/api/agent-x/private/native-live-buffer-probe';
 const MAX_SECONDS=1800;
-export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,participant=false,returning=false}:{trustedOrigin:string;ownerKey:string;lesson:string;label:string;operator:boolean;participant?:boolean;returning?:boolean}){
+export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,participant=false,returning=false,founder=false}:{trustedOrigin:string;ownerKey:string;lesson:string;label:string;operator:boolean;participant?:boolean;returning?:boolean;founder?:boolean}){
  const audio=useRef<HTMLAudioElement>(null),handle=useRef<Handle|null>(null),peer=useRef<RTCPeerConnection|null>(null),mic=useRef<MediaStream|null>(null),ctx=useRef<AudioContext|null>(null),rec=useRef<MediaRecorder|null>(null);
  const token=useRef(''),startTime=useRef(0),timer=useRef<number|null>(null),parts=useRef<Blob[]>([]),entries=useRef<{seconds:number;kind:string;detail:unknown}[]>([]),remote=useRef(false),closed=useRef(false),closing=useRef(false),mounted=useRef(true);
  const [busy,setBusy]=useState(false),[status,setStatus]=useState('Not started'),[logs,setLogs]=useState<string[]>([]),[elapsed,setElapsed]=useState(0),[recording,setRecording]=useState(''),[transcript,setTranscript]=useState(''),[ready,setReady]=useState(false);
+ const [speakerMuted,setSpeakerMuted]=useState(false),[guideText,setGuideText]=useState(''),[founderIntent,setFounderIntent]=useState(false);
+ const inputSpeech=useRef(''),inputTimer=useRef<number|null>(null),lastInputAt=useRef(0),reviewOpen=useRef(false);
+ function setReview(open:boolean){reviewOpen.current=open;setFounderIntent(open);}
+ function toggleSpeaker(){if(!audio.current)return;const next=!audio.current.muted;audio.current.muted=next;setSpeakerMuted(next);}
+ function founderInput(delta:string){
+  if(!founder)return;
+  const now=performance.now();if(now-lastInputAt.current>2200)inputSpeech.current='';lastInputAt.current=now;
+  inputSpeech.current=(inputSpeech.current+delta).slice(-256);
+  if(inputTimer.current!==null)window.clearTimeout(inputTimer.current);
+  inputTimer.current=window.setTimeout(()=>{const phrase=inputSpeech.current.trim().toLowerCase().replace(/[.!?]+$/,'');if(!reviewOpen.current&&/\bfounder correction\b/.test(phrase))setReview(true);else if(reviewOpen.current&&phrase==='continue')setReview(false);inputSpeech.current='';},850);
+ }
  const backup=useRef<RecordingBackup|null>(null);
  const stopped=useRef<Promise<void>>(Promise.resolve()),completing=useRef(false);
  const [prefilled,setPrefilled]=useState(false),[completionPending,setCompletionPending]=useState(false),[completionNotice,setCompletionNotice]=useState('');
@@ -21,7 +33,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  function finish(reason:string){
   if(closed.current)return;closed.current=true;stopTimer();log('terminal',reason);
   if(rec.current?.state==='recording')rec.current.stop();
-  if(mounted.current){setStatus(reason);setBusy(false);setReady(false);setPrefilled(false);setTranscript(URL.createObjectURL(new Blob([JSON.stringify(entries.current,null,2)],{type:'application/json'})));}
+  if(mounted.current){setReview(false);setStatus(reason);setBusy(false);setReady(false);setPrefilled(false);setTranscript(URL.createObjectURL(new Blob([JSON.stringify(entries.current,null,2)],{type:'application/json'})));}
   mic.current?.getTracks().forEach(t=>t.stop());void ctx.current?.close().catch(()=>{});
  }
  async function request(action:string,fields:object={}){
@@ -50,7 +62,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
   catch{finish(reason+' — provider closure unconfirmed')}
  }
  function end(){if(closing.current||closed.current||completing.current)return;closing.current=true;handle.current?.close();setStatus('Closing live session…');}
- useEffect(()=>{mounted.current=true;void restore();const checkpoint=()=>{if(rec.current?.state==='recording')try{rec.current.requestData()}catch{}};window.addEventListener('pagehide',checkpoint);document.addEventListener('visibilitychange',checkpoint);return()=>{window.removeEventListener('pagehide',checkpoint);document.removeEventListener('visibilitychange',checkpoint);mounted.current=false;stopTimer();handle.current?.close();if(rec.current?.state==='recording')rec.current.stop();mic.current?.getTracks().forEach(t=>t.stop());void ctx.current?.close().catch(()=>{});}},[]);
+ useEffect(()=>{mounted.current=true;void restore();const checkpoint=()=>{if(rec.current?.state==='recording')try{rec.current.requestData()}catch{}};window.addEventListener('pagehide',checkpoint);document.addEventListener('visibilitychange',checkpoint);return()=>{window.removeEventListener('pagehide',checkpoint);document.removeEventListener('visibilitychange',checkpoint);mounted.current=false;if(inputTimer.current!==null)window.clearTimeout(inputTimer.current);stopTimer();handle.current?.close();if(rec.current?.state==='recording')rec.current.stop();mic.current?.getTracks().forEach(t=>t.stop());void ctx.current?.close().catch(()=>{});}},[]);
  async function completeParticipant(){
   if(!participant||!prefilled||closed.current||closing.current||completing.current||!backup.current||rec.current?.state!=='recording')return;
   completing.current=true;setCompletionPending(true);setCompletionNotice('Checking the session’s closing passage…');
@@ -70,7 +82,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  }
  async function start(automated=false){
   if(busy||!audio.current||window.location.origin!==trustedOrigin)return;
-  setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);setPrefilled(false);setCompletionNotice('');
+  setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);setPrefilled(false);setCompletionNotice('');setGuideText('');setReview(false);
   parts.current=[];entries.current=[];backup.current=null;remote.current=false;closed.current=false;closing.current=false;startTime.current=0;token.current='';
   let sent=0,opening=true,heard=false,prefillStarted=false,earlyUnconfirmed=false;let target:MediaStreamAudioDestinationNode|undefined;let stage='audio context';
   try{
@@ -123,6 +135,8 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
       },1000);
      }else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta'){
       entries.current.push({seconds:at(),kind:e.type,detail:e.delta});
+      if(e.type==='session.output_transcript.delta')setGuideText(t=>(t+e.delta).slice(-16000));
+      else if(e.type==='session.input_transcript.delta')founderInput(e.delta);
       if(e.type==='session.output_transcript.delta'&&!heard){heard=true;log('speech','SAI output transcript received');beginPrefill()}
      }
      else if(e.type==='session.unconfirmed'&&opening&&!startTime.current){earlyUnconfirmed=true;log('transport','closed before provider confirmed start')}
@@ -146,7 +160,10 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
   <p role="status" className="sai-participant-status">{status==='Not started'?(returning?'Welcome back.':'Ready when you are.'):status} <span>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</span></p>
   {!busy&&!recording&&!transcript&&<><p>Speak naturally with SAI. You can interrupt at any time to ask a question. For this private pilot, your microphone and guide audio are recorded and backed up to your account.</p><button className="sai-participant-primary" onClick={()=>void start()}>{returning?'Resume conversation':'Begin conversation'}</button></>}
   {prefilled&&<p>SAI is ready. Ask her to begin or continue the discussion.</p>}
-  <audio ref={audio} autoPlay controls={false}/>
+  <audio ref={audio} autoPlay controls={false} muted={speakerMuted}/>
+  {guideText&&<div className="sai-live-text" role="region" aria-label="SAI live speech transcript">{guideText}</div>}
+  {ready&&<button type="button" aria-pressed={speakerMuted} onClick={toggleSpeaker}>{speakerMuted?'Unmute SAI':'Mute SAI'}</button>}
+  {founder&&<FounderReview active={founderIntent} lesson={lesson} guideText={guideText} close={()=>setReview(false)}/>}
   {ready&&<div className="sai-participant-actions"><button className="sai-participant-primary" disabled={!prefilled||completionPending} onClick={()=>void completeParticipant()}>Finish session</button><button disabled={completionPending} onClick={end}>Pause and return later</button></div>}
   {completionNotice&&<p role="status">{completionNotice}</p>}
   {!busy&&(recording||transcript)&&<a className="sai-participant-primary" href="/sai/formation">Return to your journey</a>}
