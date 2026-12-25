@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {formationRecoveryInstruction,formationPrefill} from './agent-x-formation-prefill.mjs';
+const sessions=[['introduction','awaken','none','Introduction','Awaken'],['awaken','see-yourself','24h','Awaken','See Yourself Clearly'],['see-yourself','see-god','24h','See Yourself Clearly','See God Clearly'],['see-god','become-first','24h','See God Clearly','Become, first session'],['become-first','become-second','24h','Become, first session','Become, second session'],['become-second','join','none','Become, second session','Join'],['join',null,'none','Join',null]];
+for(const [key,next,gate,label,nextLabel] of sessions)test(key+' recovery context',()=>{
+ const prompt=formationRecoveryInstruction(key,next,gate);
+ assert.ok(prompt.includes('Current session: '+label+'.'));
+ assert.ok(prompt.includes('later session content is not available here'));
+ assert.ok(prompt.includes('within five seconds'));
+ assert.ok(prompt.includes('fifteen additional seconds for one attempt'));
+ assert.ok(prompt.includes('never repeat waiting messages'));
+ assert.ok(prompt.includes('not participant reflection'));
+ assert.ok(prompt.includes(nextLabel?'next session is '+nextLabel:'final guided session'));
+ assert.equal(prompt.includes('24-hour practice boundary'),gate==='24h');
+});
+test('invalid session, next or gate fails closed',()=>{assert.throws(()=>formationRecoveryInstruction('bad',null,'none'));assert.throws(()=>formationRecoveryInstruction('join','bad','none'));assert.throws(()=>formationRecoveryInstruction('join',null,'invented'))});
+test('authored packet contents and command count are unchanged',()=>{const commands=formationPrefill('introduction',['Approved test passage.'],'none');assert.equal(commands.length,2);assert.ok(commands[0].content.endsWith('Approved test passage.'));});
