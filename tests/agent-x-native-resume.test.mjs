@@ -1,0 +1,8 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {recoverResumeParagraph,resumeInstruction} from '../server/ai/agent-x-native-resume.mjs';
+const p=['Formation Introduction','The first approved teaching paragraph begins in this example with enough unique words to make an anchor.','The second approved paragraph begins with a different set of twelve words for a reliable match and continues.','The third approved paragraph contains a unique statement that must never be inferred from participant speech.'];
+const make=(text,lesson='introduction',kind='session.output_transcript.delta')=>[{kind:'walkthrough_session',detail:{lesson,voice:'gleam'}},{kind:'buffer',detail:{kind:'complete session preloaded',lesson,acknowledged:6}},{kind,detail:text}];
+test('reconnect preserves furthest recorded paragraph despite newer restart',()=>{const r=recoverResumeParagraph(p,'introduction',[make(p[1]),make(p[1]+' '+p[2])]);assert.equal(r.index,2);assert.equal(r.paragraph,p[2]);assert.match(resumeInstruction(r,true),/beginning of this paragraph/)});
+test('refuses participant speech, wrong lesson, absent readiness or ambiguous anchors',()=>{assert.equal(recoverResumeParagraph(p,'introduction',[make(p[3],'introduction','session.input_transcript.delta')]),null);assert.equal(recoverResumeParagraph(p,'introduction',[make(p[3],'awaken')]),null);assert.equal(recoverResumeParagraph(p,'introduction',[make(p[3]).filter(e=>e.kind!=='buffer')]),null);assert.equal(recoverResumeParagraph([p[3],p[3]],'introduction',[make(p[3])]),null)});
+test('unavailable anchor never prompts pretend lookup',()=>{assert.match(resumeInstruction(null,true),/Admit that promptly/);assert.match(resumeInstruction(null,true),/Never claim to look up records/)});

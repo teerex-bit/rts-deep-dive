@@ -8,6 +8,7 @@ import {loadAgentXPilotSources} from '../../../../../server/ai/agent-x-vault-sou
 import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-approved-source';
 import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
 import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
+import {recoverResumeParagraph,resumeInstruction} from '../../../../../server/ai/agent-x-native-resume.mjs';
 import {formationPrefill,formationRecoveryInstruction} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
 import {privatePracticeSkips} from '../../../../../server/services/agent-x-practice-skips';
 import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
@@ -38,7 +39,7 @@ async function readSession(config:PrivatePilotConfig,key:AgentXSessionKey,raw?:s
   commands[commands.length-1].content+=' In this participant session, once the entire authored session and any ensuing participant conversation have concluded, invite the participant to confirm they are finished using the Finish session button. Do not offer it prematurely or require additional disclosure. Never claim progress is saved before the application confirms it. The application selects the next approved session and enforces any practice period.';
   if(['see-yourself','see-god','become-first','become-second'].includes(key))commands[commands.length-1].content+=' On beginning after a practice break, briefly welcome the participant back and invite them to share what they noticed or ask questions, without requiring disclosure, before continuing the authored session.';
  }
- return {first,commands};
+ return {first,commands,approved:source};
 }
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 async function participantRecording(config:PrivatePilotConfig,actor:string,id:string){
@@ -47,6 +48,23 @@ async function participantRecording(config:PrivatePilotConfig,actor:string,id:st
   await db.query('begin');await db.query("select set_config('rts.recording_actor',$1,true)",[actor]);
   const result=await db.query("select state,live_trace,next_seq from rts_agent_x.awaken_recordings where id=$1 and actor_id=$2 and kind='awaken' and live_trace is not null",[id,actor]);
   await db.query('commit');return result.rows[0]??null;
+ }catch(e){await db.query('rollback').catch(()=>{});throw e}finally{db.release()}
+}
+// Only completed recordings belonging to the verified actor, current unfinished
+// checkpoint version and this attempt's time window can supply a position.
+async function priorParticipantTraces(config:PrivatePilotConfig,actor:string,id:string,key:AgentXSessionKey,version:string,revision:number):Promise<unknown[]>{
+ const db=await config.database.connect();
+ try{
+  await db.query('begin');await db.query("select set_config('rts.recording_actor',$1,true)",[actor]);
+  const result=await db.query(`select r.live_trace from rts_agent_x.awaken_recordings r
+   join rts_agent_x.session_checkpoints c on c.user_id=r.actor_id
+   join rts_agent_x.awaken_recordings current_record on current_record.id=$2 and current_record.actor_id=r.actor_id
+   where r.actor_id=$1 and c.session_key=$3 and c.script_version=$4 and c.revision=$5 and c.state='active'
+   and r.id<>$2 and r.created_at<current_record.created_at and r.created_at>=c.created_at-interval '5 seconds'
+   and r.saved_at>=c.created_at and r.state='complete' and r.next_seq>0 and r.kind='awaken'
+   and r.live_trace @> jsonb_build_array(jsonb_build_object('kind','walkthrough_session','detail',jsonb_build_object('lesson',$3::text,'voice','gleam')))
+   order by r.created_at desc limit 12`,[actor,id,key,version,revision]);
+  await db.query('commit');return result.rows.map(row=>row.live_trace);
  }catch(e){await db.query('rollback').catch(()=>{});throw e}finally{db.release()}
 }
 async function judgeClosing(config:PrivatePilotConfig,actor:string,closing:string,delivered:string){
@@ -260,6 +278,17 @@ export async function POST(req:Request){
   payload.session.instructions='You are SAI, pronounced sigh, the live RTS formation guide. This is a private spoken test of the selected RTS session with a real participant. Speak warmly and naturally. Wait for the complete approved session source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once ready, wait for the participant to ask to begin. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
   const next=agentXSessions[agentXSessions.findIndex(s=>s.key===key)+1]?.key??null;
   payload.session.instructions+=' '+formationRecoveryInstruction(key,next,selected.practiceAfter);
+   if(participantState&&recordingId){
+    let anchor:null|{index:number;paragraph:string}=null;
+    if(participantState.mode==='welcome-back-and-restart'){
+     try{
+      const traces=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
+      anchor=recoverResumeParagraph(source.approved.paragraphs,key,traces);
+     }catch{console.info('SAI_RESUME_LOOKUP_UNAVAILABLE');}
+    }
+    payload.session.instructions+=' '+resumeInstruction(anchor,participantState.mode==='welcome-back-and-restart');
+    console.info('SAI_RESUME_ANCHOR',anchor?anchor.index:'none');
+   }
   if(user.email?.trim().toLowerCase()===config.email)payload.session.instructions+=" You are speaking with the verified founder account. If the participant explicitly says Founder correction, interrupt the authored teaching and discuss the issue conversationally. The application may prompt for a privately typed passcode once per live session; direct the founder to the on-screen control if needed, never ask for the code aloud or affirm an unlock or saved correction. Continue ends discussion, not session authorization. Offer precise wording for a proposed correction; do not apply, promote, or alter any approved source during review. The founder can explicitly save a proposal in the app for later review. When the founder says the standalone command Continue, end the correction discussion and resume the interrupted authored teaching at the last reliable complete sentence, without skipping. The spoken phrase alone authorizes no writes.";
   if(participant)payload.session.instructions=payload.session.instructions.replace('This is a private spoken test of the selected RTS session with a real participant.','This is the participant’s private live Formation journey.').replace('Do not invent participant responses or claim participant progress has been saved.','Do not invent participant responses or claim participant progress has been saved. Invite the participant to finish only when the complete authored session and ensuing questions conclude.');
   payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:participantState?.mode==='welcome-back-and-restart'?'Welcome the participant back, say you are preparing their unfinished session, then listen. Do not begin before the protected source is ready.':'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
