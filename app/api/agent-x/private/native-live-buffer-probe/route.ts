@@ -8,7 +8,7 @@ import {loadAgentXPilotSources} from '../../../../../server/ai/agent-x-vault-sou
 import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-approved-source';
 import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
 import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
-import {recoverResumeParagraph,resumeInstruction} from '../../../../../server/ai/agent-x-native-resume.mjs';
+import {recoverResumeParagraph,storedCurriculumAnchor,releaseCurriculumInstruction} from '../../../../../server/ai/agent-x-native-resume.mjs';
 import {formationPrefill,formationRecoveryInstruction} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
 import {privatePracticeSkips} from '../../../../../server/services/agent-x-practice-skips';
 import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
@@ -68,7 +68,7 @@ async function priorParticipantTraces(config:PrivatePilotConfig,actor:string,id:
    join rts_agent_x.awaken_recordings current_record on current_record.id=$2 and current_record.actor_id=r.actor_id
    where r.actor_id=$1 and r.id<>$2 and r.created_at<current_record.created_at
    and r.created_at>=$4::timestamptz-interval '5 seconds' and r.saved_at>=$4::timestamptz
-   and r.state='complete' and r.next_seq>0 and r.kind='awaken'
+   and (r.state='complete' or r.live_trace @> '[{"kind":"curriculum_cursor"}]'::jsonb) and r.next_seq>0 and r.kind='awaken'
    and r.live_trace @> jsonb_build_array(jsonb_build_object('kind','walkthrough_session','detail',jsonb_build_object('lesson',$3::text,'voice','gleam')))
    order by r.created_at desc limit 12`,[actor,id,key,checkpoint.rows[0].created_at]);
   await db.query('commit');return result.rows.map(row=>row.live_trace);
@@ -247,6 +247,16 @@ export async function POST(req:Request){
   if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
   try{
    const source=await readSession(config,key,sources,participant);
+   let anchor:null|{index:number;paragraph:string}=null;
+   if(participantState&&recordingId){
+    try{
+     const traces=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
+     anchor=storedCurriculumAnchor(source.approved.paragraphs,key,participantState.source.scriptVersion,traces)??recoverResumeParagraph(source.approved.paragraphs,key,traces);
+    }catch(e){console.warn('SAI_RESUME_LOOKUP_UNAVAILABLE',safeErrorCode(e));}
+   }
+   const final=source.commands[source.commands.length-1];
+   final.content=releaseCurriculumInstruction(final.content,anchor,!!participantState);
+   console.info('SAI_PREFILL_RESUME_MARKER',anchor?anchor.index:'none');
    // Longer sessions can require more sequential, acknowledged sideband packets.
    // Keep an absolute bound and fail promptly on a stalled individual packet.
    const timeoutMs=Math.min(60000,Math.max(20000,10000+source.commands.length*3000));
@@ -285,7 +295,7 @@ export async function POST(req:Request){
  try{
   if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
   const payload=nativeLiveConfig({sdp,voice:'gleam',approvedExcerpt:source.first.slice(0,500)});
-  payload.session.instructions='You are SAI, pronounced sigh, the live RTS formation guide. This is a private spoken test of the selected RTS session with a real participant. Speak warmly and naturally. Wait for the complete approved session source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once ready, wait for the participant to ask to begin. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
+  payload.session.instructions='You are SAI, pronounced sigh, the live RTS formation guide. This is a private spoken test of the selected RTS session with a real participant. Speak warmly and naturally in English; do not switch languages unless explicitly requested. Give one brief greeting, then stay silent until the final readiness instruction and a participant request. Never supply or imagine a participant response. Wait for the complete approved session source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once ready, wait for the participant to ask to begin. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
   const next=agentXSessions[agentXSessions.findIndex(s=>s.key===key)+1]?.key??null;
   payload.session.instructions+=' '+formationRecoveryInstruction(key,next,selected.practiceAfter);
   const closing=approvedClosingText(source.approved);
@@ -295,10 +305,11 @@ export async function POST(req:Request){
     if(participantState.mode==='welcome-back-and-restart'){
      try{
       const traces=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
-      anchor=recoverResumeParagraph(source.approved.paragraphs,key,traces);
+      anchor=storedCurriculumAnchor(source.approved.paragraphs,key,participantState.source.scriptVersion,traces)??recoverResumeParagraph(source.approved.paragraphs,key,traces);
      }catch(e){console.warn('SAI_RESUME_LOOKUP_UNAVAILABLE',safeErrorCode(e));}
     }
-    payload.session.instructions+=' '+resumeInstruction(anchor,participantState.mode==='welcome-back-and-restart');
+    // The actual resume paragraph is supplied only after prefill, never at greeting.
+    payload.session.instructions+=' The final readiness instruction will supply the resume position if known. Do not start teaching before then.';
     console.info('SAI_RESUME_ANCHOR',anchor?anchor.index:'none');
    }
   if(user.email?.trim().toLowerCase()===config.email)payload.session.instructions+=" You are speaking with the verified founder account. If the participant explicitly says Founder correction, interrupt the authored teaching and discuss the issue conversationally. The application may prompt for a privately typed passcode once per live session; direct the founder to the on-screen control if needed, never ask for the code aloud or affirm an unlock or saved correction. Continue ends discussion, not session authorization. Offer precise wording for a proposed correction; do not apply, promote, or alter any approved source during review. The founder can explicitly save a proposal in the app for later review. When the founder says the standalone command Continue, end the correction discussion and resume the interrupted authored teaching at the last reliable complete sentence, without skipping. The spoken phrase alone authorizes no writes.";

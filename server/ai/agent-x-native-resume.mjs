@@ -31,3 +31,45 @@ export function resumeInstruction(anchor,returning){
  if(returning)return 'No reliable paragraph position was recovered by the server. Admit that promptly if asked to resume; offer to restart this unfinished session or ask the participant for a brief cue. Never claim to look up records, wait for a background lookup, guess a position, or skip teaching.';
  return 'During this live session, use the conversation already available to return to the last reliably delivered sentence after interruption. If uncertain, ask promptly for a brief cue or repeat the current paragraph; never imply a background record lookup.';
 }
+
+/** Return the last uniquely matched spoken paragraph, not the farthest one.
+ * The marker is evidence of an opened paragraph, not a completion claim. */
+export function currentCurriculumCursor(paragraphs,lesson,scriptVersion,trace){
+ if(!Array.isArray(paragraphs)||!Array.isArray(trace)||trace.length>20000||typeof scriptVersion!=='string')return null;
+ const identity=trace.find(e=>e?.kind==='walkthrough_session');
+ if(identity?.detail?.lesson!==lesson||identity.detail.voice!=='gleam')return null;
+ const ready=trace.findIndex(e=>e?.kind==='buffer'&&e.detail?.kind==='complete session preloaded'&&e.detail.lesson===lesson&&Number.isInteger(e.detail.acknowledged)&&e.detail.acknowledged>0);
+ if(ready<0)return null;
+ const spoken=' '+words(trace.slice(ready+1).filter(e=>e?.kind==='session.output_transcript.delta'&&typeof e.detail==='string').map(e=>e.detail).join('').slice(-160000)).join(' ')+' ';
+ const texts=paragraphs.map(p=>typeof p==='string'?words(p).join(' '):'');
+ let last=-1,index=-1;
+ for(let i=0;i<paragraphs.length;i++){
+  const p=paragraphs[i];
+  if(typeof p!=='string'||/^\s*\[|^\s*(?:delivery notes|working script|approved introduction|formation introduction|RTS Formation Guided Script)/i.test(p))continue;
+  const tokens=words(p);if(tokens.length<12)continue;
+  const prefix=tokens.slice(0,12).join(' ');
+  if(texts.filter(t=>contains(t,prefix)).length!==1)continue;
+  const at=spoken.lastIndexOf(' '+prefix+' ');
+  if(at>last){last=at;index=i}
+ }
+ return index<0?null:{kind:'curriculum_cursor',detail:{lesson,scriptVersion,index}};
+}
+export function storedCurriculumAnchor(paragraphs,lesson,scriptVersion,traces){
+ for(const t of traces){
+  if(!Array.isArray(t))continue;
+  const m=t.findLast(e=>e?.kind==='curriculum_cursor');
+  if(!m||m.detail?.lesson!==lesson||m.detail.scriptVersion!==scriptVersion)continue;
+  const i=m.detail.index;
+  if(Number.isInteger(i)&&i>=0&&i<paragraphs.length&&typeof paragraphs[i]==='string')return {index:i,paragraph:paragraphs[i]};
+ }
+ return null;
+}
+/** Place the operative resume position in the LAST instruction. The source
+ * packets still contain the complete approved paragraph, in original order. */
+export function releaseCurriculumInstruction(base,anchor,returning){
+ const short=base.replace('Speak the authored teaching in order across packets without waiting for more text.','Speak approved content in order from the chosen position.').replace('The application selects the next approved session and enforces any practice period.','Honor the app’s practice boundary.').replace('On beginning after a practice break, briefly welcome the participant back and invite them to share what they noticed or ask questions, without requiring disclosure, before continuing the authored session.','After practice, welcome them and invite optional reflections or questions before continuing.').replace('In this participant session, once the entire authored session and any ensuing participant conversation have concluded, invite the participant to confirm they are finished using the Finish session button.','After all authored teaching and discussion, invite them to use Finish session.');
+ const target=anchor?' Resume at the approved paragraph starting '+JSON.stringify(anchor.paragraph.trim().slice(0,130))+', not the lesson opening. Replay it then continue in order. Restart only if explicitly asked.':returning?' If asked to resume and no point is known, ask for a brief cue; do not guess.':' Begin at the opening only on request.';
+ const result=short+' English only unless explicitly asked to change language. Never invent participant speech or answers. Wait for their request after readiness.'+target;
+ if(result.length>2000)throw Error('Readiness instruction exceeds packet bound');
+ return result;
+}
