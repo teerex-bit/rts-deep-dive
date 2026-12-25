@@ -1,4 +1,5 @@
 import {privatePilotConfig,verifiedPrivateActor} from '../../../../../../server/services/agent-x-private-config';
+import {walkthroughEmailAllowed} from '../../../../../../server/services/agent-x-walkthrough-auth';
 import {requireActor} from '../../../../../../server/auth/require-actor';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -10,7 +11,7 @@ export async function POST(req:Request){
  const config=await privatePilotConfig();
  if(!config||new URL(req.url).origin!==config.trustedOrigin||req.headers.get('origin')!==config.trustedOrigin)return reply({kind:'forbidden'},403);
  const actor=await verifiedPrivateActor(config);if(!actor)return reply({kind:'authentication_required'},401);
- const user=await requireActor();if(user.id!==actor||user.email?.trim().toLowerCase()!==config.email)return reply({kind:'authentication_required'},401);
+ const user=await requireActor();if(user.id!==actor||!walkthroughEmailAllowed(config,user.email))return reply({kind:'authentication_required'},401);
  let f:FormData;try{f=await req.formData()}catch{return reply({kind:'invalid_input'},400)}
  const action=f.get('action'), id=f.get('id');
  if(action!=='latest'&&(typeof id!=='string'||!uuid.test(id)))return reply({kind:'invalid_input'},400);
@@ -55,3 +56,4 @@ export async function POST(req:Request){
   await client.query('commit');return reply({kind:'saved',nextSeq:row.next_seq,totalBytes:row.total_bytes,...(action==='status'?{trace:row.live_trace,state:row.state}: {})});
  }catch(e){await client.query('rollback').catch(()=>{});const message=e instanceof Error?e.message:'';return reply({kind:message==='invalid'||e instanceof SyntaxError?'invalid_input':message==='conflict'?'conflict':'storage_unavailable'},message==='invalid'||e instanceof SyntaxError?400:message==='conflict'?409:503)}finally{client.release()}
 }
+

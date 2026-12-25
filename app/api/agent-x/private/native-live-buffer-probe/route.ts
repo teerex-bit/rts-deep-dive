@@ -7,6 +7,9 @@ import {loadAgentXPilotSources} from '../../../../../server/ai/agent-x-vault-sou
 import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-approved-source';
 import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
 import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
+import {formationPrefill} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
+import {agentXSessions,type AgentXSessionKey} from '../../../../../domain/agent-x-sessions';
+import {walkthroughEmailAllowed} from '../../../../../server/services/agent-x-walkthrough-auth';
 import {nativeLiveConfig,nativeLiveAnswer,nativeLiveOffer} from '../../../../../server/services/agent-x-native-live.mjs';
 import {nativeLiveSidebandTransport} from '../../../../../server/ai/agent-x-native-live-sideband.mjs';
 import {appendNativeLiveBuffer} from '../../../../../server/ai/agent-x-native-live-buffer.mjs';
@@ -18,13 +21,14 @@ const BRANCH='work/sai-buffer-probe-20261224';
 const route='/api/agent-x/private/native-live-buffer-probe';
 const respond=(body:object,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store'}});
 const secret=(config:PrivatePilotConfig,lane:string)=>createHmac('sha256',config.apiKey).update('rts-sai-probe:'+lane).digest('hex');
-async function readAwaken(config:PrivatePilotConfig){
+async function readSession(config:PrivatePilotConfig,key:AgentXSessionKey){
  const snapshots=await loadAgentXPilotSources(config.database);
- const source=resolveApprovedAgentXSession('awaken',snapshots.sources);
- const authored=blocks(source.paragraphs); // Validate all existing approved interaction boundaries.
- const first=authored[0][0];
+ const source=resolveApprovedAgentXSession(key,snapshots.sources);
+ const first=key==='awaken'?blocks(source.paragraphs)[0][0]:source.paragraphs.find(p=>p.trim());
  if(!first)throw Error('Approved Awaken unavailable');
- return {first,commands:awakenPrefill(source.paragraphs)};
+ const commands=key==='awaken'?awakenPrefill(source.paragraphs):formationPrefill(key,source.paragraphs,source.practiceAfter);
+ if(key==='awaken')commands[commands.length-1].content+=' Before a reflection, gently introduce it and give the participant room to answer.';
+ return {first,commands};
 }
 async function closeSession(config:PrivatePilotConfig,id:string){
  await new Promise<void>((resolve,reject)=>{
@@ -37,7 +41,7 @@ async function closeSession(config:PrivatePilotConfig,id:string){
   socket.on('close',()=>finish(false));socket.on('error',()=>finish(false));
  });
 }
-async function verifySourceVoice(config:PrivatePilotConfig,source:Awaited<ReturnType<typeof readAwaken>>){
+async function verifySourceVoice(config:PrivatePilotConfig,source:Awaited<ReturnType<typeof readSession>>){
  const sentence=(source.first.match(/^[^.!?]+[.!?]/)?.[0]||source.first).slice(0,160).trim();
  const norm=(s:string)=>s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
  const sample=norm(sentence);
@@ -68,7 +72,7 @@ async function verifySourceVoice(config:PrivatePilotConfig,source:Awaited<Return
   const check=()=>{if(verificationAck&&audioBytes>=2400&&spoken.includes(sample))close()};
   socket.on('open',()=>{
    phase='start';
-   try{socket.send(JSON.stringify({type:'session.start',event_id:randomUUID(),session:{model:'gpt-live-1.1',store:false,instructions:'You are SAI, the RTS live formation guide, using approved Awaken source only. This is an operator verification with no participant. Greet briefly as instructed, then wait for the technical verification instruction.',audio:{format:{type:'audio/pcm',rate:24000},output:{voice:'vesper'}},delegation:{type:'client'},input:[{type:'message',role:'developer',content:[{type:'input_text',text:'Begin now in English. Say: Hello, I am SAI. I am preparing Awaken. Then pause and listen.'}]}]}}))}catch{failed=true;close()}
+   try{socket.send(JSON.stringify({type:'session.start',event_id:randomUUID(),session:{model:'gpt-live-1.1',store:false,instructions:'You are SAI, the RTS live formation guide, using approved Awaken source only. This is an operator verification with no participant. Greet briefly as instructed, then wait for the technical verification instruction.',audio:{format:{type:'audio/pcm',rate:24000},output:{voice:'gleam'}},delegation:{type:'client'},input:[{type:'message',role:'developer',content:[{type:'input_text',text:'Begin now in English. Say: Hello, I am SAI. I am preparing Awaken. Then pause and listen.'}]}]}}))}catch{failed=true;close()}
   });
   socket.on('message',(raw,binary)=>{
    if(finished||binary)return;
@@ -126,10 +130,11 @@ export async function POST(req:Request){
  const actor=await verifiedPrivateActor(config);
  if(!actor)return respond({kind:'authentication_required'},401);
  const user=await requireActor();
- if(user.id!==actor||user.email?.trim().toLowerCase()!==config.email)return respond({kind:'authentication_required'},401);
+ if(user.id!==actor||!walkthroughEmailAllowed(config,user.email))return respond({kind:'authentication_required'},401);
  if(b?.action==='verify_source'){
-  let source:Awaited<ReturnType<typeof readAwaken>>;
-  try{source=await readAwaken(config)}catch{return respond({kind:'source_unavailable'},503)}
+  if(user.email?.trim().toLowerCase()!==config.email)return respond({kind:'forbidden'},403);
+  let source:Awaited<ReturnType<typeof readSession>>;
+  try{source=await readSession(config,'awaken')}catch{return respond({kind:'source_unavailable'},503)}
   const reservation=randomUUID();
   const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+250000 where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=250000 returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',250000 from claimed returning id",[reservation]);
   if(q.rowCount!==1)return respond({kind:'budget_blocked'},403);
@@ -143,24 +148,27 @@ export async function POST(req:Request){
   }catch{return respond({kind:'unavailable'},503)}
   finally{await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,!dispatch?'not_dispatched':confirmed?'success':'unknown']);}
  }
+ const selected=agentXSessions.find(s=>s.key===b?.lesson);
+ if(!selected)return respond({kind:'invalid_input'},400);
+ const key=selected.key;
  if(b?.action==='prefill'){
-  const claim=readProbeClaim(b.token,secret(config,'client'));
+  const claim=readProbeClaim(b.token,secret(config,'client:'+key));
   if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
   try{
-   const source=await readAwaken(config);
-   const result=await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:source.commands,timeoutMs:20000});
+   const source=await readSession(config,key);
+   const result=await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:source.commands,timeoutMs:20000,maxCommands:32});
    console.info('SAI_AWAKEN_PREFILL',result.acknowledged,Math.round((Date.now()-claim.startedAt)/1000));
    return respond({kind:'acknowledged',count:result.acknowledged});
   }catch{return respond({kind:'lookup_unconfirmed'},503)}
  }
  if(b?.action==='close'){
-  const claim=readProbeClaim(b.token,secret(config,'client'));
+  const claim=readProbeClaim(b.token,secret(config,'client:'+key));
   if(!claim||claim.actorId!==actor)return respond({kind:'forbidden'},403);
   try{await closeSession(config,claim.sessionId);return respond({kind:'closed'})}catch{return respond({kind:'close_unconfirmed'},503)}
  }
  if(b?.action!=='start')return respond({kind:'invalid_input'},400);
- let sdp:string,source:Awaited<ReturnType<typeof readAwaken>>;
- try{sdp=nativeLiveOffer(b.sdp);source=await readAwaken(config)}catch{return respond({kind:'source_unavailable'},503)}
+ let sdp:string,source:Awaited<ReturnType<typeof readSession>>;
+ try{sdp=nativeLiveOffer(b.sdp);source=await readSession(config,key)}catch{return respond({kind:'source_unavailable'},503)}
  const verification=b.verification===true;
  const reservation=randomUUID();
  const amount=verification?250000:1750000;
@@ -169,9 +177,9 @@ export async function POST(req:Request){
  let dispatch=false;
  try{
   if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
-  const payload=nativeLiveConfig({sdp,approvedExcerpt:source.first.slice(0,500)});
-  payload.session.instructions='You are SAI, pronounced sigh, the live RTS formation guide. This is a private spoken test of Awaken with a real participant. Speak warmly and naturally. Wait for the complete approved Awaken source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once ready, wait for the participant to ask to begin. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
-  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:'Greet the participant briefly and say you are preparing Awaken, then listen. Do not start teaching before the protected source is ready.'}]}];
+  const payload=nativeLiveConfig({sdp,voice:'gleam',approvedExcerpt:source.first.slice(0,500)});
+  payload.session.instructions='You are SAI, pronounced sigh, the live RTS formation guide. This is a private spoken test of the selected RTS session with a real participant. Speak warmly and naturally. Wait for the complete approved session source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once ready, wait for the participant to ask to begin. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
+  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
   dispatch=true;
   const r=await fetch('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
   if(r.status!==201)throw Error('provider start failed');
@@ -180,11 +188,12 @@ export async function POST(req:Request){
   if(verification)waitUntil(new Promise(resolve=>setTimeout(resolve,90000)).then(async()=>{try{await closeSession(config,a.sessionId);console.info('SAI_SHORT_VERIFICATION_CLOSE_CONFIRMED')}catch{console.info('SAI_SHORT_VERIFICATION_CLOSE_UNCONFIRMED')}}));
   else arm(config,claim,req);
   console.info('SAI_BUFFER_PROBE_STARTED',verification?'short':'full');
-  return respond({sdp:a.sdp,token:makeProbeClaim(claim,secret(config,'client')),durationMs:verification?75000:PROBE_DURATION_MS},201)
+  return respond({sdp:a.sdp,token:makeProbeClaim(claim,secret(config,'client:'+key)),durationMs:verification?75000:PROBE_DURATION_MS},201)
  }catch{return respond({kind:'unavailable'},503)}
  finally{
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);
  }
 }
+
 
 

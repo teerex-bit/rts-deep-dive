@@ -6,9 +6,9 @@ const ACK={
  'session.instructions.append':'session.instructions.appended',
  'session.thinking.append':'session.thinking.appended',
 };
-export function appendNativeLiveBuffer(sessionId,{connect,commands,timeoutMs=12000}){
+export function appendNativeLiveBuffer(sessionId,{connect,commands,timeoutMs=12000,maxCommands=12}){
  if(typeof sessionId!=='string'||!/^live_[A-Za-z0-9_-]{1,250}$/.test(sessionId)||typeof connect!=='function'||
- !Array.isArray(commands)||!commands.length||commands.length>12||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>20000||
+ !Array.isArray(commands)||!commands.length||commands.length>maxCommands||!Number.isSafeInteger(maxCommands)||maxCommands<1||maxCommands>32||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>20000||
  commands.some(c=>!c||!Object.hasOwn(ACK,c.type)||typeof c.content!=='string'||!c.content.trim()||c.content.length>2000||
  !(c.delegation_id===null||typeof c.delegation_id==='string'&&c.delegation_id.length>0&&c.delegation_id.length<=256)))return Promise.reject(Error('Invalid buffer append'));
  return new Promise((resolve,reject)=>{
@@ -39,3 +39,4 @@ export function appendNativeLiveBuffer(sessionId,{connect,commands,timeoutMs=120
   }catch{finish(Error('Buffer attachment failed'))}
  });
 }
+
