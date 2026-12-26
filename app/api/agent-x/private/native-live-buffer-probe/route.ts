@@ -8,7 +8,8 @@ import {loadAgentXPilotSources} from '../../../../../server/ai/agent-x-vault-sou
 import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-approved-source';
 import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
 import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
-import {recoverResumeParagraph,storedCurriculumAnchor,releaseCurriculumInstruction} from '../../../../../server/ai/agent-x-native-resume.mjs';
+import {releaseCurriculumInstruction} from '../../../../../server/ai/agent-x-native-resume.mjs';
+import {orderedCoverage,requiredParagraphs} from '../../../../../server/ai/agent-x-curriculum-coverage.mjs';
 import {formationPrefill,formationRecoveryInstruction,formationWelcomeInstruction} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
 import {privatePracticeSkips} from '../../../../../server/services/agent-x-practice-skips';
 import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
@@ -74,9 +75,9 @@ async function priorParticipantTraces(config:PrivatePilotConfig,actor:string,id:
    join rts_agent_x.awaken_recordings current_record on current_record.id=$2 and current_record.actor_id=r.actor_id
    where r.actor_id=$1 and r.id<>$2 and r.created_at<current_record.created_at
    and r.created_at>=$4::timestamptz-interval '5 seconds' and r.saved_at>=$4::timestamptz
-   and (r.state='complete' or r.live_trace @> '[{"kind":"curriculum_cursor"}]'::jsonb) and r.next_seq>0 and r.kind='awaken'
+   and r.next_seq>0 and r.kind='awaken'
    and r.live_trace @> jsonb_build_array(jsonb_build_object('kind','walkthrough_session','detail',jsonb_build_object('lesson',$3::text,'voice','gleam')))
-   order by r.created_at desc limit 12`,[actor,id,key,checkpoint.rows[0].created_at]);
+   order by r.created_at desc limit 64`,[actor,id,key,checkpoint.rows[0].created_at]);
   await db.query('commit');return result.rows.map(row=>row.live_trace);
  }catch(e){await db.query('rollback').catch(()=>{});throw e}finally{db.release()}
 }
@@ -272,12 +273,32 @@ export async function POST(req:Request){
       return respond({kind:'acknowledged',reference:result.reference,translation:result.translation,referenceResult:result.kind});
      }catch{return respond({kind:'scripture_unconfirmed'},503);}
     }
-    try{await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:b.action==='recover_response'?RECOVERY_INSTRUCTION:CHECK_IN_INSTRUCTION}],timeoutMs:10000,maxCommands:1,stallMs:8000});return respond({kind:'acknowledged'});}catch{return respond({kind:b.action==='recover_response'?'recovery_unconfirmed':'check_in_unconfirmed'},503);}
+    let instruction=b.action==='recover_response'?RECOVERY_INSTRUCTION:CHECK_IN_INSTRUCTION;
+    if(b.action==='recover_response'){
+     const previous=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
+     const coverage=orderedCoverage(participantState.source,[...previous.reverse(),record.live_trace]);
+     if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
+     if(coverage.kind==='missing')instruction+=' When resuming teaching, the first unconfirmed approved paragraph begins '+JSON.stringify(coverage.anchor.paragraph.trim().slice(0,130))+'. Return to its beginning; do not jump ahead.';
+    }
+    try{await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:instruction}],timeoutMs:10000,maxCommands:1,stallMs:8000});return respond({kind:'acknowledged'});}catch{return respond({kind:b.action==='recover_response'?'recovery_unconfirmed':'check_in_unconfirmed'},503);}
    }
    if(b.action==='complete'){
     const claim=readProbeClaim(b.token,clientSecret);
     if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
     if(record.next_seq<1)return respond({kind:'not_ready'},409);
+    const previous=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
+    const coverage=orderedCoverage(participantState.source,[...previous.reverse(),record.live_trace]);
+    if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
+    if(coverage.kind==='missing'){
+     // No close, discovery save, or checkpoint write on an incomplete lesson.
+     // Give the existing live guide a specific location; do not force speech
+     // or assume the participant wants to continue now.
+     if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
+     try{
+      await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:'The application could not confirm all required teaching before Finish. Explain briefly that there is an unconfirmed passage, and offer to continue or pause without losing progress. If they choose to continue, resume the exact approved paragraph beginning '+JSON.stringify(coverage.anchor.paragraph.trim().slice(0,130))+' and proceed in source order, reading the authored teaching fully. Do not claim completion or require optional answers.'}],timeoutMs:10000,maxCommands:1,stallMs:8000});
+      return respond({kind:'coverage_incomplete'},409);
+     }catch{return respond({kind:'coverage_recovery_unconfirmed'},409);}
+    }
     let judgeUnavailable=false;
     const reached=await recordingContextuallyReachedClosing(participantState.source,record.live_trace,async ({closing,delivered}:{closing:string;delivered:string})=>{
      try{const judgment=await judgeClosing(config,actor,closing,delivered);if(!judgment)judgeUnavailable=true;return judgment;}
@@ -305,8 +326,11 @@ export async function POST(req:Request){
    if(participantState&&recordingId){
     try{
      const traces=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
-     anchor=storedCurriculumAnchor(source.approved.paragraphs,key,participantState.source.scriptVersion,traces)??recoverResumeParagraph(source.approved.paragraphs,key,traces);
-    }catch(e){console.warn('SAI_RESUME_LOOKUP_UNAVAILABLE',safeErrorCode(e));}
+     const coverage=orderedCoverage(participantState.source,traces.reverse());
+     if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
+     if(coverage.kind==='missing')anchor=coverage.anchor;
+     else {const closing=requiredParagraphs(participantState.source)?.at(-1);if(closing)anchor={index:closing.index,paragraph:closing.paragraph};}
+    }catch(e){console.warn('SAI_RESUME_LOOKUP_UNAVAILABLE',safeErrorCode(e));return respond({kind:'coverage_unavailable'},503);}
    }
    const final=source.commands[source.commands.length-1];
    final.content=releaseCurriculumInstruction(final.content,anchor,!!participantState);
@@ -356,16 +380,8 @@ export async function POST(req:Request){
   const closing=approvedClosingText(source.approved);
   if(closing)payload.session.instructions+=' If the participant explicitly asks to read the last paragraph of the current session, the exact approved closing paragraph is provided here. Once source is ready, read it promptly if requested; do not stall or pretend to fetch it. Reading an excerpt on request is not proof that the whole session was completed or permission to advance. If the participant asks for a different lesson, explain the actual boundary. Approved closing paragraph: '+JSON.stringify(closing);
    if(participantState&&recordingId){
-    let anchor:null|{index:number;paragraph:string}=null;
-    if(participantState.mode==='welcome-back-and-restart'){
-     try{
-      const traces=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
-      anchor=storedCurriculumAnchor(source.approved.paragraphs,key,participantState.source.scriptVersion,traces)??recoverResumeParagraph(source.approved.paragraphs,key,traces);
-     }catch(e){console.warn('SAI_RESUME_LOOKUP_UNAVAILABLE',safeErrorCode(e));}
-    }
-    // The actual resume paragraph is supplied only after prefill, never at greeting.
-    payload.session.instructions+=' The final readiness instruction will supply the resume position if known. Do not start teaching before then.';
-    console.info('SAI_RESUME_ANCHOR',anchor?anchor.index:'none');
+    // Coverage is checked at authenticated prefill, not guessed at greeting.
+    payload.session.instructions+=' The final readiness instruction supplies the first unconfirmed required paragraph. Do not start teaching before then. Read the complete authored teaching in order; optional discussion may vary, but never omit, summarize, or substitute required teaching. After an interruption, do not jump ahead to a later passage.';
    }
   if(user.email?.trim().toLowerCase()===config.email)payload.session.instructions+=" You are speaking with the verified founder account. If the participant explicitly says Founder correction, interrupt the authored teaching and discuss the issue conversationally. The application may prompt for a privately typed passcode once per live session; direct the founder to the on-screen control if needed, never ask for the code aloud or affirm an unlock or saved correction. Continue ends discussion, not session authorization. Offer precise wording for a proposed correction; do not apply, promote, or alter any approved source during review. The founder can explicitly save a proposal in the app for later review. When the founder says the standalone command Continue, end the correction discussion and resume the interrupted authored teaching at the last reliable complete sentence, without skipping. The spoken phrase alone authorizes no writes.";
   if(participant)payload.session.instructions=payload.session.instructions.replace('This is a private spoken test of the selected RTS session with a real participant.','This is the participant’s private live Formation journey.').replace('Do not invent participant responses or claim participant progress has been saved.','Do not invent participant responses or claim participant progress has been saved. Invite the participant to finish only when the complete authored session and ensuing questions conclude.');
@@ -411,6 +427,7 @@ export async function POST(req:Request){
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);
  }
 }
+
 
 
 
