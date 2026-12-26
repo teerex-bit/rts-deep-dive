@@ -2,7 +2,7 @@ import {createHmac,randomUUID} from 'node:crypto';
 import {openFounderSession,closeFounderSession} from '../../../../../server/services/founder-review-session';
 import {waitUntil} from '@vercel/functions';
 import WebSocket from 'ws';
-import {privatePilotConfig,verifiedPrivateActor,type PrivatePilotConfig} from '../../../../../server/services/agent-x-private-config';
+import {privatePilotConfig,privatePilotPolicyEnabled,verifiedPrivateActor,type PrivatePilotConfig} from '../../../../../server/services/agent-x-private-config';
 import {requireActor} from '../../../../../server/auth/require-actor';
 import {loadAgentXPilotSources} from '../../../../../server/ai/agent-x-vault-sources';
 import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-approved-source';
@@ -207,18 +207,13 @@ export async function POST(req:Request){
   if(user.email?.trim().toLowerCase()!==config.email)return respond({kind:'forbidden'},403);
   let source:Awaited<ReturnType<typeof readSession>>;
   try{source=await readSession(config,'awaken')}catch{return respond({kind:'source_unavailable'},503)}
-  const reservation=randomUUID();
-  const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+250000 where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=250000 returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',250000 from claimed returning id",[reservation]);
-  if(q.rowCount!==1)return respond({kind:'budget_blocked'},403);
-  let dispatch=false,confirmed=false;
+  if(!await privatePilotPolicyEnabled(config))return respond({kind:'disabled'},403);
   try{
    if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
-   dispatch=true;
-   const result=await verifySourceVoice(config,source);confirmed=result.closed;
+   const result=await verifySourceVoice(config,source);
    console.info('SAI_AWAKEN_SOURCE_VOICE_VERIFICATION',JSON.stringify(result));
    return respond({kind:'source_voice_verification',...result});
   }catch{return respond({kind:'unavailable'},503)}
-  finally{await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,!dispatch?'not_dispatched':confirmed?'success':'unknown']);}
  }
  const selected=agentXSessions.find(s=>s.key===b?.lesson);
  if(!selected)return respond({kind:'invalid_input'},400);
@@ -324,11 +319,8 @@ export async function POST(req:Request){
   try{historyContext=nativeHistoryContext(await saiHistoryRepository(config.database).list(actor));}
   catch(e){console.warn('SAI_HISTORY_READ_UNAVAILABLE',safeErrorCode(e));return respond({kind:'participant_history_unavailable'},503);}
  }
- const reservation=randomUUID();
- const amount=verification?250000:1750000;
- const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+$2::bigint where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=$2::bigint returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',$2::bigint from claimed returning id",[reservation,amount]);
- if(q.rowCount!==1)return respond({kind:'budget_blocked'},403);
- let dispatch=false;
+ // Provider billing remains authoritative; this private pilot retains its explicit enable/expiry policy.
+ if(!await privatePilotPolicyEnabled(config))return respond({kind:'disabled'},403);
  let stage='prepare';
  try{
   if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
@@ -354,7 +346,6 @@ export async function POST(req:Request){
   if(participant)payload.session.instructions=payload.session.instructions.replace('This is a private spoken test of the selected RTS session with a real participant.','This is the participant’s private live Formation journey.').replace('Do not invent participant responses or claim participant progress has been saved.','Do not invent participant responses or claim participant progress has been saved. Invite the participant to finish only when the complete authored session and ensuing questions conclude.');
   payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:participantState?formationWelcomeInstruction(key==='introduction'&&participantState.mode!=='welcome-back-and-restart'):'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
   stage='provider_request';
-  dispatch=true;
   const r=await fetch('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
   const safeField=(value:unknown)=>typeof value==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(value)?value:'unknown';
   const requestId=safeField(r.headers.get('x-request-id'));
@@ -390,9 +381,6 @@ export async function POST(req:Request){
   const founderSession=participant&&!verification&&recordingId&&user.email?.trim().toLowerCase()===config.email?await openFounderSession(config,actor,a.sessionId,recordingId,startedAt+PROBE_DURATION_MS).catch(()=>null):null;
   return respond({sdp:a.sdp,token:makeProbeClaim(claim,clientSecret),guardToken:verification?null:recordingGuardToken(config,{...claim,recordingId:recordingId!}),durationMs:verification?75000:PROBE_DURATION_MS,founderSession},201)
  }catch(e){console.warn('SAI_LIVE_START_FAILED',JSON.stringify({lesson:key,stage,name:e instanceof Error&&/^[a-zA-Z0-9_]{1,80}$/.test(e.name)?e.name:'unknown',code:safeErrorCode(e)}));return respond({kind:'unavailable'},503)}
- finally{
-  await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);
- }
 }
 
 
