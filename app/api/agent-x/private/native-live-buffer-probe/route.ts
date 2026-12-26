@@ -325,7 +325,7 @@ export async function POST(req:Request){
  try{
   if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
   const payload=nativeLiveConfig({sdp,voice:'gleam',approvedExcerpt:source.first.slice(0,500)});
-  payload.session.instructions='You are SAI [Sai], the live RTS formation guide. Say your name only as Sai (one syllable, rhymes with sigh); never spell the letters aloud or read the bracketed cue separately. This is a private spoken test of the selected RTS session with a real participant. Speak warmly and naturally in English; do not switch languages unless explicitly requested. Give one brief greeting, then stay silent until the final readiness instruction and a participant request. Never supply or imagine a participant response. Wait for the complete approved session source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once ready, wait for the participant to ask to begin. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
+  payload.session.instructions='You are SAI [Sai], the live RTS formation guide. Say your name only as Sai (one syllable, rhymes with sigh); never spell the letters aloud or read the bracketed cue separately. This is a private spoken test of the selected RTS session with a real participant. Speak warmly and naturally in English; do not switch languages unless explicitly requested. Give the required greeting and allow questions. Wait for the final readiness instruction before authored teaching. Never supply or imagine a participant response. Wait for the complete approved session source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once the source is ready and welcome/questions conclude, lead: ask if ready once, then begin teaching immediately on any clear natural assent (yes, okay, go ahead, sure, ready or similar); never merely acknowledge assent or wait for another command. Honor no, pauses and questions. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
   const next=agentXSessions[agentXSessions.findIndex(s=>s.key===key)+1]?.key??null;
   payload.session.instructions+=' '+formationRecoveryInstruction(key,next,selected.practiceAfter)+historyContext;
   const closing=approvedClosingText(source.approved);
@@ -386,6 +386,7 @@ export async function POST(req:Request){
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);
  }
 }
+
 
 
 
