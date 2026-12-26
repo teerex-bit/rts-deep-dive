@@ -40,7 +40,11 @@ export function resolveScriptureRequest(input,guide='',prior=''){
  if(unrelated.test(input))return {kind:'outside'};
  const refs=references(input),selection=selectedTranslation(input);
  const short=/^\s*(?:in\s+)?(?:the\s+)?(?:kjv|bsb|king james(?: version)?|berean standard(?: bible)?|berean bible)(?:\s+please)?\s*[.!?]?\s*$/i.test(input);
- const notice=/\b(?:why|which|what|how come)\b/i.test(input)&&/\b(?:versions?|translations?|licen[cs]|bible versions|bible translations)\b/i.test(input);
+ // A supported full translation name can contain "Version" in an ordinary
+ // contextual question. Reserve the licensing notice for availability/policy
+ // questions (or an actually unsupported translation), not requested readings.
+ const policy=/\b(?:other|only|available|unavailable|supported)\s+(?:bible\s+)?(?:versions?|translations?)\b/i.test(input)||/\b(?:versions?|translations?|bible|kjv|bsb)\s+(?:(?:are|is|can be|not)\s+)?(?:available|unavailable|supported|licensed|costs?)\b/i.test(input)||/\b(?:licen[cs]\w*|fees?)\s+(?:for|of)\s+(?:the\s+)?(?:bible|translations?|versions?|king james|berean|kjv|bsb)\b/i.test(input);
+ const notice=/\b(?:why|which|what|how come)\b/i.test(input)&&((/\b(?:versions?|translations?|licen[cs]\w*)\b/i.test(input)&&(!selection||selection==='unsupported'))||policy);
  const isRequest=reading.test(input)||refs.length>0||short||story.test(input)||contextual.test(input);
  if(notice&&(!refs.length||selection==='unsupported'))return {kind:'unsupported_translation'};
  if(selection==='unsupported'&&(isRequest||/^\s*(?:in\s+)?[a-z.]{2,10}(?:\s+please)?[.!?]?\s*$/i.test(input)))return {kind:'unsupported_translation'};

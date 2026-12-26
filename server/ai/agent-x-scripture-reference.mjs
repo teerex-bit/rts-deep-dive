@@ -151,13 +151,20 @@ export function lookupStory(input,guide,approved,translation='BSB'){
  // Keep only a bounded contiguous section excerpt for summary. Prefer a
  // window covering the participant's distinctive details, while preserving
  // enough surrounding narrative to explain the event.
+ const book=best.item.s[0],discovery=corpus('BSB')[book];
+ // Count matches across individual verses as well as distinct terms. A
+ // mention of a character before their response must not tie with a window
+ // that actually covers their response. Discover on the modern wording too
+ // when the selected edition uses different vocabulary; return only its text.
+ const rowTerms=best.rows.map(r=>terms(r.text+' '+(discovery?.[r.c-1]?.[r.v-1]||'')));
  const size=Math.min(16,best.rows.length);let selected=best.rows.slice(0,size),max=-1;
  for(let i=0;i+size<=best.rows.length;i++){
-  const win=best.rows.slice(i,i+size),tokens=terms(win.map(r=>r.text).join(' '));
-  const score=intersection(q,tokens).length*3+intersection(g,tokens).length;
+  const win=best.rows.slice(i,i+size),words=rowTerms.slice(i,i+size),tokens=new Set(words.flatMap(w=>[...w]));
+  const density=words.reduce((n,w)=>n+intersection(q,w).length,0);
+  const score=intersection(q,tokens).length*3+density*2+intersection(g,tokens).length;
   if(score>max){max=score;selected=win;}
  }
- const book=best.item.s[0];return {reference:rangeLabel(book,selected),fullReference:rangeLabel(book,best.rows),translation,rows:selected,partial:selected.length!==best.rows.length};
+ return {reference:rangeLabel(book,selected),fullReference:rangeLabel(book,best.rows),translation,rows:selected,partial:selected.length!==best.rows.length};
 }
 
 const returnToPassage=" After addressing the participant's question, listen for any follow-up. When they are ready, resume the interrupted approved teaching at the last reliable complete sentence or paragraph, without skipping, restarting, changing the approved translation in authored teaching, or advancing. If they have since moved on or asked to stop, honor that instead of reading a stale request.";

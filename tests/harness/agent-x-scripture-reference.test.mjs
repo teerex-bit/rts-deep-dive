@@ -121,3 +121,38 @@ test('observer receives default and translation-selection turns and Pope without
  h.event('session.input_transcript.delta','KJV please');h.tick();assert.equal(scriptureInstruction(h.sent[1]).translation,'KJV');
  h.event('session.input_transcript.delta','Who is the Pope?');h.tick();assert.equal(scriptureInstruction(h.sent[2]).kind,'outside');
 });
+
+test('an indirect follow-up about the older brother supplies the reaction and father’s answer in the selected edition',()=>{
+ const approved='The story of the prodigal son can help us see God clearly. We mistake control for responsibility and miss how the Father welcomes a returning son.';
+ const guide='Think about the prodigal son and the father who welcomed him.';
+ for(const [requested,translation,reaction,answer] of [
+  ['', 'BSB', 'The older son became angry and refused to go in.', 'But it was fitting to celebrate and be glad, because this brother of yours was dead and is alive again;'],
+  [' in the King James Version','KJV','And he was angry, and would not go in:', 'It was meet that we should make merry, and be glad: for this thy brother was dead, and is alive again;']
+ ]){
+  const r=scriptureInstruction(query('What happened to the older brother'+requested+'?',guide,'',null),approved);
+  assert.equal(r.kind,'story');assert.equal(r.translation,translation);
+  const packets=r.commands.filter(c=>c.type==='session.thinking.append').map(c=>c.content).join('\n');
+  assert.ok(packets.includes(reaction),translation+' contains the older brother’s actual response');
+  assert.ok(packets.includes(answer),translation+' contains the father’s reply');
+  assert.ok(r.commands.length<=8);assert.ok(r.commands.every(c=>c.content.length<=2000));
+  assert.match(r.command.content,/it is an excerpt, not the whole account/);
+  assert.match(r.command.content,/resume the interrupted approved teaching at the last reliable complete sentence or paragraph/);
+ }
+});
+
+test('a supported full-name translation in a contextual what-question is not a licensing query',()=>{
+ const guide='Romans 12:2 says that we can be transformed.';
+ const r=scriptureInstruction(query('What does that verse say in the King James Version?',guide,'',null));
+ assert.equal(r.kind,'found');assert.equal(r.translation,'KJV');assert.equal(r.reference,'Romans 12:2');
+ assert.ok(r.command.content.includes('<say>'+expected+'</say>'));
+ const b=scriptureInstruction(query('What does that verse say in the Berean Standard Bible?',guide,'',null));
+ assert.equal(b.kind,'found');assert.equal(b.translation,'BSB');
+ const related=scriptureInstruction(query('What does that verse say about other people in the King James Version?',guide,'',null));
+ assert.equal(related.kind,'found');assert.equal(related.translation,'KJV');
+ const cost=scriptureInstruction(query('What does that verse say about the costs of conforming in the King James Version?',guide,'',null));
+ assert.equal(cost.kind,'found');assert.equal(cost.translation,'KJV');
+});
+test('an actual translation availability question still uses the exact licensing notice',()=>{
+ const r=scriptureInstruction(query('Why is only the King James Version available?','','',null));
+ assert.equal(r.kind,'unsupported_translation');assert.ok(r.command.content.includes('<say>'+TRANSLATION_NOTICE+'</say>'));
+});
