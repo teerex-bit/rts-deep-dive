@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createTeachingCadence,CHECK_IN_MS,CHECK_IN_INSTRUCTION} from '../server/services/agent-x-teaching-cadence.mjs';
+import {formationRecoveryInstruction} from '../server/ai/agent-x-formation-prefill.mjs';
+const speak=(c,from,to)=>{let hits=[];for(let t=from;t<=to;t+=1000)if(c.observe('output',' Teaching continues.',t))hits.push(t);return hits;};
+test('continuous speech gets one nudge at 3m45s and no immediate repeat',()=>{const c=createTeachingCadence();assert.deepEqual(speak(c,0,300000),[CHECK_IN_MS]);});
+test('naturally occurring check-ins and participant dialogue reset clock',()=>{const c=createTeachingCadence();assert.deepEqual(speak(c,0,180000),[]);c.observe('output',' Is this making sense?',181000);assert.deepEqual(speak(c,182000,300000),[]);c.observe('input',' Yes',301000);assert.deepEqual(speak(c,302000,550000),[527000]);});
+test('silence does not count, nor does a rhetorical question reset cadence',()=>{const c=createTeachingCadence();assert.deepEqual(speak(c,0,100000),[]);c.observe('output',' What if we learned to live with God?',101000);assert.deepEqual(speak(c,300000,425000),[424000]);});
+test('fixed nudge pauses at natural break and never interrupts or advances',()=>{assert.match(CHECK_IN_INSTRUCTION,/pause and listen/);assert.match(CHECK_IN_INSTRUCTION,/do not repeat/);assert.match(CHECK_IN_INSTRUCTION,/Do not interrupt a participant, advance sessions/);});
+const pairs=[['introduction','awaken','none'],['awaken','see-yourself','24h'],['see-yourself','see-god','24h'],['see-god','become-first','24h'],['become-first','become-second','24h'],['become-second','join','none'],['join',null,'none']];
+for(const [key,next,gate] of pairs)test(key+' closes, previews only allowed teaching, invites questions and honors timing',()=>{const p=formationRecoveryInstruction(key,next,gate);assert.match(p,/three to five minutes of continuous teaching/);assert.match(p,/resets the interval/);assert.match(p,/brief source-grounded summary/);assert.match(p,/Invite final questions, stop to listen and address them/);assert.match(p,/without teaching unavailable material or bypassing practice/);if(!next)assert.match(p,/lifelong formation/);});

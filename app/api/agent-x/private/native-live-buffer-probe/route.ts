@@ -21,6 +21,7 @@ import {agentXSessions,type AgentXSessionKey} from '../../../../../domain/agent-
 import {walkthroughEmailAllowed} from '../../../../../server/services/agent-x-walkthrough-auth';
 import {nativeLiveConfig,nativeLiveAnswer,nativeLiveOffer} from '../../../../../server/services/agent-x-native-live.mjs';
 import {nativeLiveSidebandTransport} from '../../../../../server/ai/agent-x-native-live-sideband.mjs';
+import {CHECK_IN_INSTRUCTION} from '../../../../../server/services/agent-x-teaching-cadence.mjs';
 import {appendNativeLiveBuffer} from '../../../../../server/ai/agent-x-native-live-buffer.mjs';
 import {PROBE_DURATION_MS,PROBE_GUARD_MS,makeProbeClaim,readProbeClaim} from '../../../../../server/ai/agent-x-native-live-probe-watchdog.mjs';
 export const runtime='nodejs';
@@ -226,7 +227,7 @@ export async function POST(req:Request){
  let participantState:Extract<Awaited<ReturnType<typeof openAgentXSession>>,{kind:'ready'}>|undefined;
  let recordingId:string|undefined;
  if(participant){
-  if(!['start','prefill','close','complete'].includes(b.action)||b.verification===true||typeof b.recordingId!=='string'||!uuid.test(b.recordingId))return respond({kind:'invalid_input'},400);
+  if(!['start','prefill','close','complete','check_in'].includes(b.action)||b.verification===true||typeof b.recordingId!=='string'||!uuid.test(b.recordingId))return respond({kind:'invalid_input'},400);
   recordingId=b.recordingId;
   try{
    sources=(await loadAgentXPilotSources(config.database)).sources;
@@ -245,6 +246,13 @@ export async function POST(req:Request){
     participantState={...inspected,checkpoint:inspected.checkpoint};
    }
    clientSecret=secret(config,'participant:'+key+':'+participantState.source.scriptVersion+':'+participantState.checkpoint.revision+':'+recordingId);
+   if(b.action==='check_in'){
+    const claim=readProbeClaim(b.token,clientSecret);
+    if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS||Date.now()-claim.startedAt<180000)return respond({kind:'forbidden'},403);
+    const ready=Array.isArray(record.live_trace)&&record.live_trace.some((e:{kind?:string;detail?:{kind?:string;lesson?:string}})=>e?.kind==='buffer'&&e.detail?.kind==='complete session preloaded'&&e.detail.lesson===key);
+    if(!ready)return respond({kind:'not_ready'},409);
+    try{await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:CHECK_IN_INSTRUCTION}],timeoutMs:10000,maxCommands:1,stallMs:8000});return respond({kind:'acknowledged'});}catch{return respond({kind:'check_in_unconfirmed'},503);}
+   }
    if(b.action==='complete'){
     const claim=readProbeClaim(b.token,clientSecret);
     if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
@@ -386,6 +394,7 @@ export async function POST(req:Request){
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);
  }
 }
+
 
 
 
