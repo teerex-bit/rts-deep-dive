@@ -13,7 +13,7 @@ import {formationPrefill,formationRecoveryInstruction,formationWelcomeInstructio
 import {privatePracticeSkips} from '../../../../../server/services/agent-x-practice-skips';
 import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
 import {saiHistoryRepository} from '../../../../../server/data/history-repository';
-import {nativeHistoryContext,participantTurnCandidates,exactDiscoveryCandidates} from '../../../../../server/services/agent-x-native-history.mjs';
+import {HISTORY_BOUNDARY,historyPackets,historyReleaseReady,participantTurnCandidates,exactDiscoveryCandidates} from '../../../../../server/services/agent-x-native-history.mjs';
 import {openAiAgentXGuideProvider} from '../../../../../server/ai/agent-x-guide';
 import {recordingGuardClaim,recordingGuardToken,startRecordingGuard,pulseRecordingGuard} from '../../../../../server/services/agent-x-native-heartbeat';
 import {approvedClosingText,recordingContextuallyReachedClosing} from '../../../../../server/services/agent-x-native-completion.mjs';
@@ -230,7 +230,7 @@ export async function POST(req:Request){
  let participantState:Extract<Awaited<ReturnType<typeof openAgentXSession>>,{kind:'ready'}>|undefined;
  let recordingId:string|undefined;
  if(participant){
-  if(!['start','prefill','close','complete','check_in','recover_response','scripture_reference'].includes(b.action)||b.verification===true||typeof b.recordingId!=='string'||!uuid.test(b.recordingId))return respond({kind:'invalid_input'},400);
+  if(!['start','prefill','close','complete','check_in','recover_response','scripture_reference','history_context'].includes(b.action)||b.verification===true||typeof b.recordingId!=='string'||!uuid.test(b.recordingId))return respond({kind:'invalid_input'},400);
   recordingId=b.recordingId;
   try{
    sources=(await loadAgentXPilotSources(config.database)).sources;
@@ -249,9 +249,18 @@ export async function POST(req:Request){
     participantState={...inspected,checkpoint:inspected.checkpoint};
    }
    clientSecret=secret(config,'participant:'+key+':'+participantState.source.scriptVersion+':'+participantState.checkpoint.revision+':'+recordingId);
-   if(b.action==='check_in'||b.action==='recover_response'||b.action==='scripture_reference'){
+   if(b.action==='check_in'||b.action==='recover_response'||b.action==='scripture_reference'||b.action==='history_context'){
     const claim=readProbeClaim(b.token,clientSecret);
     if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS||(b.action==='check_in'&&Date.now()-claim.startedAt<180000))return respond({kind:'forbidden'},403);
+    if(b.action==='history_context'){
+     if(!historyReleaseReady(record.live_trace,key))return respond({kind:'not_ready'},409);
+     if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
+     try{
+      const commands=historyPackets(await saiHistoryRepository(config.database).list(actor));
+      if(commands.length)await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands,timeoutMs:Math.min(60000,10000+commands.length*3000),maxCommands:24,stallMs:8000});
+      return respond({kind:'acknowledged',count:commands.length});
+     }catch{return respond({kind:'history_unconfirmed'},503);}
+    }
     if(b.action==='scripture_reference'){
      const result=scriptureInstruction(b);
      if(!result)return respond({kind:'invalid_input'},400);
@@ -331,11 +340,6 @@ export async function POST(req:Request){
   const recording=await participantRecording(config,actor,recordingId);
   if(!recording||recording.state!=='recording')return respond({kind:'storage_unavailable'},409);
  }
- let historyContext='';
- if(participantState){
-  try{historyContext=nativeHistoryContext(await saiHistoryRepository(config.database).list(actor));}
-  catch(e){console.warn('SAI_HISTORY_READ_UNAVAILABLE',safeErrorCode(e));return respond({kind:'participant_history_unavailable'},503);}
- }
  const reservation=randomUUID();
  const amount=verification?250000:1750000;
  const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+$2::bigint where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=$2::bigint returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',$2::bigint from claimed returning id",[reservation,amount]);
@@ -347,7 +351,7 @@ export async function POST(req:Request){
   const payload=nativeLiveConfig({sdp,voice:'gleam',approvedExcerpt:source.first.slice(0,500),scriptureEnabled:participant});
   payload.session.instructions='You are SAI [Sai], the live RTS formation guide. Say your name only as Sai (one syllable, rhymes with sigh); never spell the letters aloud or read the bracketed cue separately. This is a private spoken test of the selected RTS session with a real participant. Speak warmly and naturally in English; do not switch languages unless explicitly requested. Give the required greeting and allow questions. Wait for the final readiness instruction before authored teaching. Never supply or imagine a participant response. Wait for the complete approved session source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once the source is ready and welcome/questions conclude, lead: ask if ready once, then begin teaching immediately on any clear natural assent (yes, okay, go ahead, sure, ready or similar); never merely acknowledge assent or wait for another command. Honor no, pauses and questions. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
   const next=agentXSessions[agentXSessions.findIndex(s=>s.key===key)+1]?.key??null;
-  payload.session.instructions+=' '+formationRecoveryInstruction(key,next,selected.practiceAfter)+historyContext;
+  payload.session.instructions+=' '+formationRecoveryInstruction(key,next,selected.practiceAfter)+' '+HISTORY_BOUNDARY;
   if(participant)payload.session.instructions+=' '+SCRIPTURE_SCOPE_INSTRUCTION;
   const closing=approvedClosingText(source.approved);
   if(closing)payload.session.instructions+=' If the participant explicitly asks to read the last paragraph of the current session, the exact approved closing paragraph is provided here. Once source is ready, read it promptly if requested; do not stall or pretend to fetch it. Reading an excerpt on request is not proof that the whole session was completed or permission to advance. If the participant asks for a different lesson, explain the actual boundary. Approved closing paragraph: '+JSON.stringify(closing);

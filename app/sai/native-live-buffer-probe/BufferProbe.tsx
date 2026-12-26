@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {FounderReview} from './FounderReview';
 import {createScriptureObserver} from '../../../server/services/agent-x-scripture-request.mjs';
+import {createHistoryRelease} from '../../../server/services/agent-x-native-history.mjs';
 import {createResponseDeadline,RECOVERY_MESSAGE} from '../../../server/services/agent-x-response-deadline.mjs';
 import {createTeachingCadence} from '../../../server/services/agent-x-teaching-cadence.mjs';
 import {advanceGuidePage} from '../../../server/services/guide-live-page.mjs';
@@ -98,7 +99,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
   if(busy||!audio.current||window.location.origin!==trustedOrigin)return;
   responseDeadline.current.reset();setResponseDelayed(false);setRecoveryPending(false);setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);setPrefilled(false);setCompletionNotice('');setGuideText('');setGuidePage('');endFounder();setReview(false);
   parts.current=[];entries.current=[];backup.current=null;remote.current=false;closed.current=false;closing.current=false;startTime.current=0;token.current='';guardToken.current='';
-  let sent=0,lastHeartbeat=0,opening=true,heard=false,prefillStarted=false,sourceReady=false,earlyUnconfirmed=false;const cadence=createTeachingCadence();
+  let sent=0,lastHeartbeat=0,opening=true,heard=false,prefillStarted=false,sourceReady=false,earlyUnconfirmed=false;const cadence=createTeachingCadence(),historyRelease=createHistoryRelease();
   const scripture=createScriptureObserver({active:()=>participant&&sourceReady&&!automated&&!closed.current&&!closing.current&&!completing.current&&!reviewOpen.current,send:fields=>{
    void request('scripture_reference',{token:token.current,...fields}).then(result=>{
     if(!closed.current&&!closing.current)log('scripture_reference',{reference:result.reference,result:result.referenceResult,providerAcknowledged:true});
@@ -130,7 +131,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
      const response=await request('prefill',{token:token.current});
      if(closed.current||closing.current)return;
      log('buffer',{kind:'complete session preloaded',lesson,acknowledged:response.count});
-     sourceReady=true;setPrefilled(true);setStatus(automated?'Ready — verification will close shortly':participant?'Ready — speak with SAI':'Ready — SAI will guide you into '+label);
+     sourceReady=true;historyRelease.markReady();setPrefilled(true);setStatus(automated?'Ready — verification will close shortly':participant?'Ready — speak with SAI':'Ready — SAI will guide you into '+label);
      if(automated)window.setTimeout(end,15000);
     }catch{if(!closed.current&&!closing.current){log('buffer','Prefill failed; no complete source claim');end()}}})();
    }
@@ -140,6 +141,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
     onMedia:s=>{log('media',s);if(!remote.current&&audio.current?.srcObject instanceof MediaStream&&ctx.current&&target){ctx.current.createMediaStreamSource(audio.current.srcObject).connect(target);remote.current=true;log('recording','remote and microphone tracks connected')}},
     onEvent:e=>{
      scripture.observe(e);
+     if(participant&&!automated)historyRelease.observe(e);
      if(e.type==='session.started'){
       if(startTime.current)return;
       startTime.current=performance.now();setReady(true);setStatus('Connected — waiting for SAI greeting');log('session','provider confirmed started');
@@ -148,6 +150,9 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
       timer.current=window.setInterval(()=>{
        if(closed.current||closing.current)return;
        const seconds=at();setElapsed(seconds);
+        if(participant&&!automated&&!completing.current&&!reviewOpen.current&&seconds%4===0&&historyRelease.take()){
+         void request('history_context',{token:token.current}).then(result=>{historyRelease.settle('acknowledged');if(!closed.current&&!closing.current)log('history_context',{providerAcknowledged:true,count:result.count});}).catch(error=>{const kind=error?.kind==='not_ready'?'not_ready':'unconfirmed';historyRelease.settle(kind);if(kind!=='not_ready'&&!closed.current&&!closing.current)log('history_context','Historical context unavailable; do not infer prior discovery');});
+        }
        if(participant&&sourceReady&&!automated&&!completing.current&&!reviewOpen.current&&responseDeadline.current.check(performance.now())){setResponseDelayed(true);log('response_deadline','Unanswered participant turn exceeded ten seconds');}
        if(seconds>=MAX_SECONDS){log('checkpoint','30-minute protective limit reached; closing');end();return}
        if(guardToken.current&&seconds-lastHeartbeat>=30){lastHeartbeat=seconds;void request('guard',{token:guardToken.current}).catch(()=>log('guard','Independent heartbeat not acknowledged; recording heartbeat remains available'));}
