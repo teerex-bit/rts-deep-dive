@@ -42,6 +42,8 @@ export async function openNativeLive({peer,stream,audio,exchange,onEvent=()=>{},
       else if(e.type==='session.closed'){confirmed=true;onEvent({type:e.type,reason:e.reason});cleanup();}
       else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta'){
         if(typeof e.delta==='string')onEvent({type:e.type,delta:e.delta});
+      }else if(e.type==='session.delegation.created'&&e.delegation?.target==='client'&&typeof e.delegation.id==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(e.delegation.id)){
+        onEvent({type:e.type,delegationId:e.delegation.id});
       }else if(e.type==='error'){confirmed=true;onEvent({type:'error'});cleanup();}
     });
     channel.addEventListener('close',cleanup);

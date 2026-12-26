@@ -12,7 +12,7 @@ export function nativeLiveOffer(sdp) {
   }
   return sdp;
 }
-export function nativeLiveConfig({sdp, voice=NATIVE_LIVE_DEFAULT_VOICE, approvedExcerpt, knowledgeEnabled=false}) {
+export function nativeLiveConfig({sdp, voice=NATIVE_LIVE_DEFAULT_VOICE, approvedExcerpt, knowledgeEnabled=false, scriptureEnabled=false}) {
   if (!NATIVE_LIVE_VOICES.includes(voice)) throw Error('Unsupported Live voice');
   if (typeof approvedExcerpt !== 'string' || !approvedExcerpt.trim() || approvedExcerpt.length > 500 ||
       /\[Guide only:/i.test(approvedExcerpt)) throw Error('Missing bounded approved excerpt');
@@ -30,7 +30,7 @@ export function nativeLiveConfig({sdp, voice=NATIVE_LIVE_DEFAULT_VOICE, approved
       // results must originate from the authenticated server sideband.
       client:{data_channel:{
         allowed_client_events:['session.close'],
-        allowed_server_events:['session.started','session.closed','session.input_transcript.delta','session.output_transcript.delta','error'].map(type=>({type}))
+        allowed_server_events:['session.started','session.closed','session.input_transcript.delta','session.output_transcript.delta','error',...(scriptureEnabled?['session.delegation.created']:[])].map(type=>({type}))
       }},
       delegation:{type:'client'}
     },
