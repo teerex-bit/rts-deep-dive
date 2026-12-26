@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import {FounderReview} from './FounderReview';
 import {createTeachingCadence} from '../../../server/services/agent-x-teaching-cadence.mjs';
 import {advanceGuidePage} from '../../../server/services/guide-live-page.mjs';
-import {RecordingBackup,recoverLatest,recoverServer,syncRows,backupRequest,type BackupRow} from './backup';
+import {RecordingBackup,recoverLatest,recoverServer,syncRows,backupRequest,backupSetupMessage,type BackupRow} from './backup';
 import {openNativeLive,nativeLiveMediaCounters,nativeLiveDiagnostic} from '../../../server/services/agent-x-native-live-client.mjs';
 type Handle={close:()=>void;readonly ready:boolean};
 const endpoint='/api/agent-x/private/native-live-buffer-probe';
@@ -29,7 +29,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  const stopped=useRef<Promise<void>>(Promise.resolve()),completing=useRef(false);
  const [prefilled,setPrefilled]=useState(false),[completionPending,setCompletionPending]=useState(false),[completionNotice,setCompletionNotice]=useState('');
  const [backupStatus,setBackupStatus]=useState(''),[recovered,setRecovered]=useState<{audio:string;transcript:string}|null>(null);
- async function restore(remote=false){try{const result=await recoverLatest(ownerKey);if(!result){if(remote){const saved=await recoverServer(ownerKey);setRecovered({audio:URL.createObjectURL(saved.audio),transcript:URL.createObjectURL(new Blob([saved.trace],{type:'application/json'}))});setBackupStatus(saved.state==='complete'?'Recovered confirmed server recording':'Recovered partial server recording')}return;}if(result.audio.size)setRecovered({audio:URL.createObjectURL(result.audio),transcript:URL.createObjectURL(new Blob([result.trace],{type:'application/json'}))});const n=await syncRows(result.rows);if(mounted.current)setBackupStatus(n.finished?'Recovered recording — server backup confirmed':'Recovered partial recording — '+n.count+' audio chunks backed up');}catch{if(mounted.current)setBackupStatus('Recovery sync pending — local copy retained. Sign in again and retry.')}}
+ async function restore(remote=false){try{const result=await recoverLatest(ownerKey,false,!participant||remote);if(!result){if(remote){const saved=await recoverServer(ownerKey);setRecovered({audio:URL.createObjectURL(saved.audio),transcript:URL.createObjectURL(new Blob([saved.trace],{type:'application/json'}))});setBackupStatus(saved.state==='complete'?'Recovered confirmed server recording':'Recovered partial server recording')}return;}if(result.audio.size)setRecovered({audio:URL.createObjectURL(result.audio),transcript:URL.createObjectURL(new Blob([result.trace],{type:'application/json'}))});const n=await syncRows(result.rows);if(mounted.current)setBackupStatus(n.finished?'Recovered recording — server backup confirmed':'Recovered partial recording — '+n.count+' audio chunks backed up');}catch{if(mounted.current)setBackupStatus('Recovery sync pending — existing backups retained. Retry or sign in again if your session expired.')}}
  async function verifyBackup(){if(busy)return;setBusy(true);try{const b=new RecordingBackup(ownerKey,'audio/webm',setBackupStatus,true);await b.begin();const trace=[{seconds:0,kind:'storage verification',detail:'synthetic bytes; not participant audio'}];b.chunk(new Blob([new Uint8Array([1,2,3,4])]),trace);await b.settled();const local=await recoverLatest(ownerKey,true);if(!local||local.id!==b.id||new Uint8Array(await local.audio.arrayBuffer()).join(',')!=='1,2,3,4')throw Error('local readback mismatch');const row:BackupRow={key:'test',owner:ownerKey,id:b.id,at:b.at,seq:0,mime:'audio/webm',test:true};const read=await backupRequest('read',row);const bytes=new Uint8Array(await read.arrayBuffer());if(bytes.join(',')!=='1,2,3,4')throw Error('server readback mismatch');b.finish(trace,true);await b.settled();const state=await (await backupRequest('status',row)).json();if(state.state!=='complete'||state.nextSeq!==1||state.trace[0].kind!=='storage verification')throw Error('metadata mismatch');setBackupStatus('Automatic backup verification passed — device and server bytes and transcript read back');}catch{setBackupStatus('Automatic backup verification failed');}finally{setBusy(false)}}
  const at=()=>startTime.current?Math.max(0,Math.floor((performance.now()-startTime.current)/1000)):0;
  function log(kind:string,detail:unknown){entries.current.push({seconds:at(),kind,detail});if(mounted.current)setLogs(x=>[...x,at()+'s — '+kind+': '+(typeof detail==='string'?detail:JSON.stringify(detail))]);}
@@ -95,13 +95,13 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
    mic.current=automated?ctx.current.createMediaStreamDestination().stream:await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
    ctx.current.createMediaStreamSource(mic.current).connect(target);
    log('walkthrough_session',{lesson,voice:'gleam'});
-   log('input',automated?'Silent verification — no microphone':'Microphone');stage='recording setup';
+   log('input',automated?'Silent verification — no microphone':'Microphone');stage='media recorder initialization';
    const mime=MediaRecorder.isTypeSupported('audio/webm;codecs=opus')?'audio/webm;codecs=opus':'audio/webm';
    rec.current=new MediaRecorder(target.stream,{mimeType:mime});
-   if(!automated){backup.current=new RecordingBackup(ownerKey,mime,s=>{if(mounted.current)setBackupStatus(s)});await backup.current.begin()}
+   if(!automated){stage='recording backup initialization';backup.current=new RecordingBackup(ownerKey,mime,s=>{if(mounted.current)setBackupStatus(s)});await backup.current.begin()}
    rec.current.ondataavailable=e=>{if(e.data.size){parts.current.push(e.data);backup.current?.chunk(e.data,entries.current)}};
    stopped.current=new Promise<void>(resolve=>{rec.current!.onstop=()=>{backup.current?.finish(entries.current,closed.current&&entries.current.some(e=>e.kind==='terminal'&&e.detail==='Provider confirmed closed'));if(mounted.current&&parts.current.length)setRecording(URL.createObjectURL(new Blob(parts.current,{type:mime})));resolve()}});
-   rec.current.start(4000);
+   stage='media recorder start';rec.current.start(4000);
    stage='peer connection';peer.current=new RTCPeerConnection();
    const pc=peer.current;
    pc.addEventListener('iceconnectionstatechange',()=>{if(!closed.current)log('ice',pc.iceConnectionState)});
@@ -158,7 +158,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
   }catch(e){
    opening=false;
    const err=e as {kind?:string;status?:number};
-   const detail=err?.kind==='budget_blocked'?'Private test budget reservation unavailable (HTTP 403).':nativeLiveDiagnostic(stage,e);
+   const detail=err?.kind==='budget_blocked'?'Private test budget reservation unavailable (HTTP 403).':backupSetupMessage(e)??nativeLiveDiagnostic(stage,e);
    await recover('Test could not start: '+detail+' No live success claimed.');
   }
  }
