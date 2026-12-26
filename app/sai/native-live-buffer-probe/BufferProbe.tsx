@@ -162,7 +162,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  if(participant)return <section className="sai-participant-conversation">
   <div className="sai-participant-orb" data-active={ready} aria-hidden="true"><span>SAI</span></div>
   <p role="status" className="sai-participant-status">{status==='Not started'?(returning?'Welcome back.':'Ready when you are.'):status} <span>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</span></p>
-  {!busy&&!recording&&!transcript&&<><p>Speak naturally with SAI. You can interrupt at any time to ask a question. For this private pilot, your microphone and guide audio are recorded and backed up to your account.</p><button className="sai-participant-primary" onClick={()=>void start()}>{returning?'Resume conversation':'Begin conversation'}</button></>}
+  {!busy&&!recording&&!transcript&&<><p>Speak naturally with SAI. You can interrupt at any time to ask a question. For this private pilot, your microphone and guide audio are recorded and backed up to your account. Relevant discoveries and responses may be saved to help SAI support your journey across sessions.</p><button className="sai-participant-primary" onClick={()=>void start()}>{returning?'Resume conversation':'Begin conversation'}</button></>}
   {prefilled&&<p>SAI is ready. Ask her to begin or continue the discussion.</p>}
   <audio ref={audio} autoPlay controls={false} muted={speakerMuted}/>
   {guidePage&&<div className="sai-live-text" role="region" aria-label="Current spoken passage">{guidePage}</div>}
