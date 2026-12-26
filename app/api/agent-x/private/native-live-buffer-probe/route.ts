@@ -9,7 +9,7 @@ import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-app
 import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
 import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
 import {recoverResumeParagraph,storedCurriculumAnchor,releaseCurriculumInstruction} from '../../../../../server/ai/agent-x-native-resume.mjs';
-import {formationPrefill,formationRecoveryInstruction} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
+import {formationPrefill,formationRecoveryInstruction,formationWelcomeInstruction} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
 import {privatePracticeSkips} from '../../../../../server/services/agent-x-practice-skips';
 import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
 import {openAiAgentXGuideProvider} from '../../../../../server/ai/agent-x-guide';
@@ -314,7 +314,7 @@ export async function POST(req:Request){
    }
   if(user.email?.trim().toLowerCase()===config.email)payload.session.instructions+=" You are speaking with the verified founder account. If the participant explicitly says Founder correction, interrupt the authored teaching and discuss the issue conversationally. The application may prompt for a privately typed passcode once per live session; direct the founder to the on-screen control if needed, never ask for the code aloud or affirm an unlock or saved correction. Continue ends discussion, not session authorization. Offer precise wording for a proposed correction; do not apply, promote, or alter any approved source during review. The founder can explicitly save a proposal in the app for later review. When the founder says the standalone command Continue, end the correction discussion and resume the interrupted authored teaching at the last reliable complete sentence, without skipping. The spoken phrase alone authorizes no writes.";
   if(participant)payload.session.instructions=payload.session.instructions.replace('This is a private spoken test of the selected RTS session with a real participant.','This is the participant’s private live Formation journey.').replace('Do not invent participant responses or claim participant progress has been saved.','Do not invent participant responses or claim participant progress has been saved. Invite the participant to finish only when the complete authored session and ensuing questions conclude.');
-  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:participantState?.mode==='welcome-back-and-restart'?'Welcome the participant back, say you are preparing their unfinished session, then listen. Do not begin before the protected source is ready.':'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
+  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:participantState?formationWelcomeInstruction(key==='introduction'&&participantState.mode!=='welcome-back-and-restart'):'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
   stage='provider_request';
   dispatch=true;
   const r=await fetch('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
