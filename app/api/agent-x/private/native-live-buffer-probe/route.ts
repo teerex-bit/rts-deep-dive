@@ -261,17 +261,17 @@ export async function POST(req:Request){
       return respond({kind:'acknowledged',count:commands.length});
      }catch{return respond({kind:'history_unconfirmed'},503);}
     }
+    const ready=Array.isArray(record.live_trace)&&record.live_trace.some((e:{kind?:string;detail?:{kind?:string;lesson?:string}})=>e?.kind==='buffer'&&e.detail?.kind==='complete session preloaded'&&e.detail.lesson===key);
+    if(!ready)return respond({kind:'not_ready'},409);
     if(b.action==='scripture_reference'){
-     const result=scriptureInstruction(b);
+     const result=scriptureInstruction(b,participantState.source.paragraphs.join("\n"));
      if(!result)return respond({kind:'invalid_input'},400);
      if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
      try{
-      await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[result.command],timeoutMs:8000,maxCommands:1,stallMs:6000});
-      return respond({kind:'acknowledged',reference:result.reference,referenceResult:result.kind});
+      await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:result.commands,timeoutMs:10000,maxCommands:8,stallMs:6000});
+      return respond({kind:'acknowledged',reference:result.reference,translation:result.translation,referenceResult:result.kind});
      }catch{return respond({kind:'scripture_unconfirmed'},503);}
     }
-    const ready=Array.isArray(record.live_trace)&&record.live_trace.some((e:{kind?:string;detail?:{kind?:string;lesson?:string}})=>e?.kind==='buffer'&&e.detail?.kind==='complete session preloaded'&&e.detail.lesson===key);
-    if(!ready)return respond({kind:'not_ready'},409);
     try{await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:b.action==='recover_response'?RECOVERY_INSTRUCTION:CHECK_IN_INSTRUCTION}],timeoutMs:10000,maxCommands:1,stallMs:8000});return respond({kind:'acknowledged'});}catch{return respond({kind:b.action==='recover_response'?'recovery_unconfirmed':'check_in_unconfirmed'},503);}
    }
    if(b.action==='complete'){

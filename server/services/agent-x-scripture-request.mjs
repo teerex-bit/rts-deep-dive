@@ -13,34 +13,58 @@ function normalize(s){
  .replace(/\bchapters?\s+/g,'').replace(/\s*(?:verses?|colon)\s+/g,':').replace(/\s+(?:through|to)\s+(?=\d)/g,'-');
 }
 const pattern=new RegExp('\\b('+books+')\\.?\\s*(\\d{1,3})\\s*(?::|\\s)\\s*(\\d{1,3})(?:\\s*[-–]\\s*(\\d{1,3}))?\\b','gi');
-function references(s){return [...normalize(s).matchAll(pattern)].map(m=>({book:aliases.get(m[1]),chapter:+m[2],first:+m[3],last:m[4]?+m[4]:+m[3]}));}
+export function references(s){return [...normalize(s).matchAll(pattern)].map(m=>({book:aliases.get(m[1]),chapter:+m[2],first:+m[3],last:m[4]?+m[4]:+m[3]}));}
 const kjv=/\b(?:k\s*\.?\s*j\s*\.?\s*v|king james(?: version)?)\b/i;
-const other=/\b(?:n\s*\.?\s*i\s*\.?\s*v|nlt|esv|nasb|nkjv|new king james|new international|new living|english standard|amplified|the message|new american standard|csb|nrsv|world english|tpt|passion translation|erv|easy.to.read|asv|cev|gnb|gnt|net bible|neb|reb|ylt|darby|rsv|hcsb|douay|geneva bible)\b/i;
-const reading=/\b(?:read|quote|recite|say|wording|translation|what does|give me|look up)\b/i;
+const bsb=/\b(?:b\s*\.?\s*s\s*\.?\s*b|berean standard(?: bible)?|berean bible|the berean)\b/i;
+const other=/\b(?:n\s*\.?\s*i\s*\.?\s*v|nlt|esv|nasb|nkjv|new king james|new international|new living|english standard|amplified|the message|new american standard|csb|nrsv|world english|tpt|passion translation|erv|easy.to.read|asv|cev|gnb|gnt|net bible|neb|reb|ylt|darby|rsv|hcsb|douay|geneva bible|berean literal|berean study|majority standard|new jerusalem|revised standard)\b/i;
+const reading=/\b(?:read|quote|recite|say|wording|translation|what does|give me|look up|pull up)\b/i;
 const contextual=/\b(?:that|this|same|it|verse|scripture|passage)\b/i;
-const unrelated=/\b(?:pope|weather|stock price|sports score|current president|latest news)\b/i;
-export const SCRIPTURE_SCOPE_INSTRUCTION="Bible references are a limited exception to RTS source access: the application has a local King James Version (KJV) Bible reference. For an explicit request to read or quote a Bible verse, delegate to the application once; it returns verified text. Never quote a requested translation from memory, invent a lookup result, or promise later retrieval. If a translation other than KJV is requested, acknowledge it is not available for exact reference here; do not substitute without consent. A Scripture reference is separate from approved RTS teaching. Answer within RTS formation scope, then when the participant is ready return to the same interrupted authored sentence or paragraph, not another session. Politely redirect unrelated factual questions to Formation instead of answering or delegating them. Do not delegate routine teaching, contextual discussion, or readiness. For unrelated or unsupported requests, give a brief honest reply and offer to continue. Never claim a general internet capability.";
+const story=/\b(?:story|parable|account|person|event|biblical|bible|who (?:is|was|were)|what happened|tell me (?:about|more)|explain|why did|what did)\b/i;
+const unrelated=/\b(?:pope|weather|stock price|sports score|current president|latest news|capital of|bitcoin price|who won the|election results|search the web|browse the (?:web|internet))\b/i;
+export const TRANSLATION_NOTICE="Other Bible translations can carry licensing fees. Our use of the Berean Standard Bible and King James Version is not a theological choice.";
+export const OUTSIDE_SCOPE_NOTICE="My access is limited to the RTS curriculum. I don’t have access to the web or information beyond that.";
+export const SCRIPTURE_SCOPE_INSTRUCTION="Your role is only RTS Formation. Ground teaching and conversation exclusively in the approved RTS curriculum, not general knowledge or web access. Approved local BSB (default) and KJV (explicit request) Scripture references are available only to help explain formation. On participant-requested Scripture reading or a relevant Biblical story/person/event question, delegate once to the application for verified text, even if the participant does not know a verse citation. Do not invent a verse, use a requested version from memory, silently substitute, claim lookup before receiving verified text, or offer independent theology. If other versions are requested or asked about, say exactly: "+TRANSLATION_NOTICE+" Offer BSB or KJV and wait for their choice. For significantly outside-curriculum questions say exactly: "+OUTSIDE_SCOPE_NOTICE+" Gently offer to return to the lesson. Do not mention Bible versions in that response. For ordinary relevant formation questions use the authored source directly. Explain relevant Bible context only from retrieved passages and reconnect to the authored teaching. Resume the same interrupted complete sentence or paragraph when ready; do not advance or restart. Never simulate participant input.";
+function selectedTranslation(input){
+ // Detect unsupported translations first: 'New King James' contains 'King James'.
+ if(other.test(input)&&(!/\bthe message\b/i.test(input)||/\b(?:in|from|using|version|translation|read|quote)\b/i.test(input)))return 'unsupported';
+ const k=kjv.test(input),b=bsb.test(input);
+ if(k&&b)return 'multiple';
+ if(k)return 'KJV';if(b)return 'BSB';
+ if(/\b(?:in|from|using)\s+(?:the\s+)?(?:[a-z]+\s+){0,5}(?:translation|version|bible)\b/i.test(input)&&!/\b(?:in|from|using)\s+(?:the\s+)?(?:same|this|that)\s+(?:translation|version|bible)\b/i.test(input))return 'unsupported';
+ // Also catch a named, unrecognized acronym after a cited passage.
+ if(/\d\s*(?:in|from|using)?\s*(?:the\s+)?[A-Z]{2,8}(?:\s+please)?[.!?]?\s*$/.test(input))return 'unsupported';
+ return null;
+}
 export function resolveScriptureRequest(input,guide='',prior=''){
  if(typeof input!=='string'||input.length>1000||typeof guide!=='string'||guide.length>2200||typeof prior!=='string'||prior.length>1000)return {kind:'invalid'};
  if(unrelated.test(input))return {kind:'outside'};
- const refs=references(input),askedKjv=kjv.test(input);
- const shortKjv=/^\s*(?:in\s+)?(?:the\s+)?(?:kjv|king james(?: version)?)(?:\s+please)?\s*[.!?]?\s*$/i.test(input);
- if((other.test(input)||!askedKjv&&/\b(?:in|from|using)\s+(?:the\s+)?(?:[a-z]+\s+){0,4}(?:translation|version)\b/i.test(input))&&(reading.test(input)||askedKjv||refs.length||contextual.test(input)))return {kind:'unsupported_translation'};
- if(!askedKjv&&!reading.test(input))return {kind:'outside'};
- if(askedKjv&&!refs.length&&!reading.test(input)&&!shortKjv&&!/\b(?:that|this|same)\s+(?:verse|scripture|passage)\b/i.test(input))return {kind:'outside'};
- if(/\d+\s*:\s*\d+\s*[-–]\s*\d+\s*:/i.test(normalize(input)))return {kind:'clarify'};
- if(refs.length===1)return {kind:'reference',...refs[0]};
- if(refs.length>1)return {kind:'clarify'};
- if(askedKjv&&(contextual.test(input)||shortKjv)){
-  // Prefer the most recent explicitly named guide reference, or the
-  // preceding participant reference; never guess from a topic alone.
-  const prev=references(prior),recent=references(guide);
-  if(recent.length)return {kind:'reference',...recent.at(-1)};
-  if(prev.length===1)return {kind:'reference',...prev[0]};
-  return {kind:'clarify'};
+ const refs=references(input),selection=selectedTranslation(input);
+ const short=/^\s*(?:in\s+)?(?:the\s+)?(?:kjv|bsb|king james(?: version)?|berean standard(?: bible)?|berean bible)(?:\s+please)?\s*[.!?]?\s*$/i.test(input);
+ const notice=/\b(?:why|which|what|how come)\b/i.test(input)&&/\b(?:versions?|translations?|licen[cs]|bible versions|bible translations)\b/i.test(input);
+ const isRequest=reading.test(input)||refs.length>0||short||story.test(input)||contextual.test(input);
+ if(notice&&(!refs.length||selection==='unsupported'))return {kind:'unsupported_translation'};
+ if(selection==='unsupported'&&(isRequest||/^\s*(?:in\s+)?[a-z.]{2,10}(?:\s+please)?[.!?]?\s*$/i.test(input)))return {kind:'unsupported_translation'};
+ if(selection==='multiple'&&isRequest)return {kind:'choose_translation'};
+ if(!selection&&refs.length&&reading.test(input)&&/\b(?:in|using|from)\s+(?:the\s+)?[a-z][a-z -]{1,45}[.!?]?\s*$/i.test(input)&&!/\b(?:in|from)\s+(?:this|that|our|the same)\b/i.test(input))return {kind:'unsupported_translation'};
+ const translation=selection||'BSB';
+ if(/\d+\s*:\s*\d+\s*[-–]\s*\d+\s*:/i.test(normalize(input))||refs.length>1)return {kind:'clarify',translation};
+ if(refs.length===1){
+  if(!reading.test(input)&&!selection&&!story.test(input)&&!/\?/.test(input))return {kind:'formation'};
+  return {kind:'reference',translation,...refs[0]};
  }
- return askedKjv?{kind:'clarify'}:{kind:'outside'};
+ if((selection||reading.test(input))&&(contextual.test(input)||short)&&!(story.test(input)&&!reading.test(input)&&!short)){
+  const prev=references(prior),recent=references(guide);
+  // Explicit previous participant citation wins on version switching.
+  if(selection&&prev.length===1)return {kind:'reference',translation,...prev[0]};
+  if(recent.length)return {kind:'reference',translation,...recent.at(-1)};
+  if(prev.length===1)return {kind:'reference',translation,...prev[0]};
+  if(selection||/\b(?:verse|scripture|passage)\b/i.test(input))return {kind:'clarify',translation};
+ }
+ if(story.test(input)||reading.test(input)&&/\b(?:bible|scripture|story|parable)\b/i.test(input))return {kind:'context',translation};
+ if(selection&&isRequest)return {kind:'clarify',translation};
+ return {kind:'formation'};
 }
+function directRequest(result){return ['reference','unsupported_translation','choose_translation','outside','clarify'].includes(result.kind);}
 export function validDelegationId(id){return typeof id==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(id);}
 export function createScriptureObserver({send,active=()=>true,clock=()=>performance.now(),setTimer=setTimeout,clearTimer=clearTimeout}){
  let input='',prior='',guide='',lastInput=-Infinity,lastOutput=-Infinity,delegation=null,delegatedAt=-Infinity,timer=null,dispatched=false;
@@ -51,9 +75,9 @@ export function createScriptureObserver({send,active=()=>true,clock=()=>performa
   timer=null;if(!active()||dispatched)return;
   const recentGuide=clock()-lastOutput<90000?guide:'';
   const result=resolveScriptureRequest(input,recentGuide,prior);
-  // A direct transcript-driven lookup also covers the case when the model
-  // acknowledges a KJV request but never emits a delegation event.
-  if(!delegation&&!(kjv.test(input)&&['reference','clarify','unsupported_translation'].includes(result.kind)))return;
+  // A direct transcript-driven lookup also covers a missing delegation event.
+  // Do not dispatch routine formation talk unless the provider delegates.
+  if(!delegation&&!directRequest(result)&&result.kind!=='context')return;
   if(!input.trim()||clock()-lastInput>12000)return;
   dispatched=true;send({input:input.trim(),guide:recentGuide,prior,delegationId:delegation});
  }
@@ -63,10 +87,10 @@ export function createScriptureObserver({send,active=()=>true,clock=()=>performa
   const now=clock();
   if(e.type==='session.input_transcript.delta'&&typeof e.delta==='string'&&e.delta.length){
    if(now-lastInput>2200||dispatched||lastOutput>lastInput&&now-lastInput>900){
-    prior=now-lastInput<90000?input:'';input='';if(now-delegatedAt>1500||dispatched)delegation=null;dispatched=false;
+    prior=now-lastInput<90000?(references(input).length?input:prior||input):'';input='';if(now-delegatedAt>1500||dispatched)delegation=null;dispatched=false;
    }
    input=(input+e.delta).slice(-1000);lastInput=now;
-   if(delegation||kjv.test(input))schedule();
+   if(delegation||directRequest(resolveScriptureRequest(input,guide,prior))||story.test(input))schedule();
   }else if(e.type==='session.output_transcript.delta'&&typeof e.delta==='string'){
    if(now-lastOutput>20000)guide='';
    guide=(guide+e.delta).slice(-2200);lastOutput=now;

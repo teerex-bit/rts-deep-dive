@@ -1,6 +1,10 @@
-type Reference={kind:'reference';book:string;chapter:number;first:number;last:number};
+type Translation='BSB'|'KJV';
+type Reference={kind:'reference';book:string;chapter:number;first:number;last:number;translation:Translation};
 type Request={input:string;guide:string;prior:string;delegationId:string|null};
 export const SCRIPTURE_SCOPE_INSTRUCTION:string;
-export function resolveScriptureRequest(input:unknown,guide?:unknown,prior?:unknown):Reference|{kind:'invalid'|'outside'|'clarify'|'unsupported_translation'};
+export const TRANSLATION_NOTICE:string;
+export const OUTSIDE_SCOPE_NOTICE:string;
+export function resolveScriptureRequest(input:unknown,guide?:unknown,prior?:unknown):Reference|{kind:'context'|'clarify';translation:Translation}|{kind:'invalid'|'outside'|'formation'|'choose_translation'|'unsupported_translation'};
+export function references(input:string):{book:string;chapter:number;first:number;last:number}[];
 export function validDelegationId(id:unknown):id is string;
 export function createScriptureObserver(options:{send:(request:Request)=>void;active?:()=>boolean}):{reset:()=>void;observe:(event:object)=>void};

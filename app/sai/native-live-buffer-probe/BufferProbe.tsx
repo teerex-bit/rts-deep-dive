@@ -101,9 +101,17 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
   parts.current=[];entries.current=[];backup.current=null;remote.current=false;closed.current=false;closing.current=false;startTime.current=0;token.current='';guardToken.current='';
   let sent=0,lastHeartbeat=0,opening=true,heard=false,prefillStarted=false,sourceReady=false,earlyUnconfirmed=false;const cadence=createTeachingCadence(),historyRelease=createHistoryRelease();
   const scripture=createScriptureObserver({active:()=>participant&&sourceReady&&!automated&&!closed.current&&!closing.current&&!completing.current&&!reviewOpen.current,send:fields=>{
-   void request('scripture_reference',{token:token.current,...fields}).then(result=>{
-    if(!closed.current&&!closing.current)log('scripture_reference',{reference:result.reference,result:result.referenceResult,providerAcknowledged:true});
-   }).catch(()=>{if(!closed.current&&!closing.current)log('scripture_reference','Reference instruction unconfirmed; response deadline remains available');});
+   // The recording backup uploads readiness asynchronously. Retry only an
+   // explicit server not_ready (no instruction dispatched); never retry an
+   // ambiguous provider result or late/stale participant turn.
+   const begun=performance.now();
+   void (async()=>{for(let attempt=0;attempt<3;attempt++){
+    if(closed.current||closing.current||completing.current||reviewOpen.current||performance.now()-begun>5000)return;
+    try{
+     const result=await request('scripture_reference',{token:token.current,...fields});
+     if(!closed.current&&!closing.current)log('scripture_reference',{reference:result.reference,translation:result.translation,result:result.referenceResult,providerAcknowledged:true});return;
+    }catch(error){if((error as {kind?:string})?.kind==='not_ready'&&attempt<2){await new Promise(resolve=>window.setTimeout(resolve,1500));continue;}if(!closed.current&&!closing.current)log('scripture_reference','Reference instruction unconfirmed; response deadline remains available');return;}
+   }})();
   }});
   let target:MediaStreamAudioDestinationNode|undefined;let stage='audio context';
   try{
