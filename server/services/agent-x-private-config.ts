@@ -40,6 +40,13 @@ export async function verifiedPrivateActor(config:PrivatePilotConfig){
   }catch{return null;}
 }
 
+export async function privatePilotPolicyEnabled(config:PrivatePilotConfig){
+  try{
+    const policy=await config.database.query("select 1 from rts_agent_x.pilot_budget where budget_key='private-pilot' and enabled and expires_at>clock_timestamp()");
+    return policy.rowCount===1;
+  }catch{return false;}
+}
+
 export async function privatePilotReady(config:PrivatePilotConfig){
   let stage='database connection';
   try{
@@ -47,7 +54,6 @@ export async function privatePilotReady(config:PrivatePilotConfig){
     stage='protected source validation';
     await loadAgentXPilotSources(config.database);
     stage='budget policy';
-    const policy=await config.database.query("select 1 from rts_agent_x.pilot_budget where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and reserved_microusd<cap_microusd");
-    return policy.rowCount===1;
+    return privatePilotPolicyEnabled(config);
   }catch(error){const code=(error as {code?:unknown})?.code;console.warn('SAI readiness:',stage,typeof code==='string'&&/^[A-Z0-9_]{2,32}$/.test(code)?code:'failed');return false;}
 }
