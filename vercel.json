@@ -1,0 +1,3 @@
+{
+  "buildCommand": "node scripts/render-sai-opening.mjs && next build"
+}
