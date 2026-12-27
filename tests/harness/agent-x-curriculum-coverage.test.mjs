@@ -20,3 +20,46 @@ test('a later complete paragraph in the current recording detects a live gap wit
 test('no continuous paragraph may be certified by mixing the two sides of participant interruption',()=>{const p=full[0];const split=p.indexOf(' must');const r=orderedCoverage(source,[trace([p.slice(0,split),{kind:'session.input_transcript.delta',detail:'Please stop'},p.slice(split)])]);assert.equal(r.confirmed,0)});
 test('past recording gap alone does not trigger a new live correction',()=>{const r=orderedCoverage(source,[trace(full.slice(2,4)),trace(['A discussion without authored teaching'])]);assert.equal(r.confirmed,0);assert.equal(r.gap,undefined)});
 test('repairing the first missing paragraph and continuing in sequence clears the gap',()=>{const r=orderedCoverage(source,[trace(full.slice(0,3)),trace(full.slice(5,7)),trace(full.slice(3))]);assert.equal(r.kind,'complete')});
+
+const timed=(kind,detail,startMs,endMs)=>({kind:'session.'+kind+'_transcript.delta',detail,startMs,endMs});
+const timedTrace=parts=>{const t=trace(parts);t[0].detail.transcriptTiming='provider-v1';return t};
+test('a delayed participant transcript overlapping the guide on the provider timeline invalidates that paragraph',()=>{
+ const r=orderedCoverage(source,[timedTrace([timed('output',full[0],100,1100),timed('output',full[1],1200,2400),timed('input','Wait',2000,2500)])]);
+ assert.equal(r.confirmed,1);assert.equal(r.anchor.index,required[1].index);
+});
+test('late input between output fragments breaks a paragraph even when received last',()=>{
+ const p=full[0],split=p.indexOf(' must');
+ const r=orderedCoverage(source,[timedTrace([timed('output',p.slice(0,split),100,500),timed('output',p.slice(split),1000,1600),timed('input','Hold on',550,900)])]);
+ assert.equal(r.confirmed,0);
+});
+test('a complete paragraph before a normal participant question stays confirmed',()=>{
+ const r=orderedCoverage(source,[timedTrace([timed('output',full[0],100,1000),timed('input','Question',1200,1600),timed('output',full[1],1800,2800)])]);
+ assert.equal(r.confirmed,2);
+});
+test('a newly timed recording with missing interval fails closed instead of silently using arrival order',()=>{
+ const r=orderedCoverage(source,[timedTrace([{kind:'session.output_transcript.delta',detail:full[0]}])]);
+ assert.equal(r.confirmed,0);
+});
+test('a valid replay after a timed interruption confirms the missing paragraph only after replay',()=>{
+ const r=orderedCoverage(source,[timedTrace([timed('output',full[0],100,1000),timed('input','Wait',900,1300),timed('output',full[0],1500,2500)])]);
+ assert.equal(r.confirmed,1);
+});
+test('timed transcript fragments without interruption still join normally',()=>{
+ const p=full[0],split=p.indexOf(' must');
+ const r=orderedCoverage(source,[timedTrace([timed('output',p.slice(0,split),100,500),timed('output',p.slice(split),510,1100)])]);
+ assert.equal(r.confirmed,1);
+});
+test('WebRTC transport preserves provider times for the actual coverage trace',async()=>{
+ const {openNativeLive}=await import('../../server/services/agent-x-native-live-client.mjs');
+ const listeners=new Map(),channel={readyState:'open',addEventListener:(type,fn)=>listeners.set(type,fn),close(){},send(){}};
+ const peer={iceGatheringState:'complete',localDescription:{sdp:'offer'},addTrack(){},addEventListener(){},createDataChannel(){return channel},async createOffer(){return {sdp:'offer'}},async setLocalDescription(){},async setRemoteDescription(){},close(){}};
+ const events=[];
+ await openNativeLive({peer,stream:{getAudioTracks:()=>[],getTracks:()=>[]},audio:{},exchange:async()=>({sdp:'answer'}),onEvent:e=>events.push(e),setTimer:()=>0,clearTimer(){}});
+ const emit=e=>listeners.get('message')({data:JSON.stringify(e)});
+ emit({type:'session.output_transcript.delta',delta:full[0],start_ms:100,end_ms:1000});
+ emit({type:'session.input_transcript.delta',delta:'Stop',start_ms:900,end_ms:1200});
+ assert.deepEqual(events.map(({startMs,endMs})=>[startMs,endMs]),[[100,1000],[900,1200]]);
+ assert.equal(orderedCoverage(source,[timedTrace(events.map(({type,delta,startMs,endMs})=>({kind:type,detail:delta,startMs,endMs})))]).confirmed,0);
+ emit({type:'session.output_transcript.delta',delta:'invalid',start_ms:400,end_ms:300});
+ assert.deepEqual(events.at(-1),{type:'session.output_transcript.delta',delta:'invalid'});
+});

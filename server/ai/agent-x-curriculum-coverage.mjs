@@ -29,6 +29,7 @@ function guideOutput(trace,lesson){
  if(identity?.detail?.lesson!==lesson||identity.detail.voice!=='gleam')return '';
  const ready=trace.findIndex(e=>e?.kind==='buffer'&&e.detail?.kind==='complete session preloaded'&&e.detail.lesson===lesson&&Number.isInteger(e.detail.acknowledged)&&e.detail.acknowledged>0);
  if(ready<0)return '';
+ if(identity.detail.transcriptTiming==='provider-v1')return timedGuideOutput(trace.slice(ready+1));
  // A participant utterance interrupts the proof stream. Do not allow
  // a partial paragraph to be certified by joining across the interruption.
  const blocks=[];let output='',length=0;
@@ -42,6 +43,43 @@ function guideOutput(trace,lesson){
   }
  }
  if(output)blocks.push(output);
+ return blocks.map(text=>' '+normalize(text)+' ').join('\u0000');
+}
+// The provider's speech timeline, not WebRTC data-channel arrival order,
+// identifies interrupting input. Retain earlier completed paragraphs; discard
+// whole overlapping transcript fragments (their word boundaries are unknown).
+// Missing timing is not silently accepted for newly instrumented recordings.
+function timedGuideOutput(trace){
+ const events=trace.filter(e=>['session.input_transcript.delta','session.output_transcript.delta'].includes(e?.kind)&&typeof e.detail==='string'&&e.detail.length);
+ const valid=e=>Number.isSafeInteger(e.startMs)&&Number.isSafeInteger(e.endMs)&&e.startMs>=0&&e.endMs>=e.startMs;
+ if(events.some(e=>!valid(e)))return '';
+ const inputs=events.filter(e=>e.kind==='session.input_transcript.delta'&&e.detail.trim()).sort((a,b)=>a.startMs-b.startMs||a.endMs-b.endMs);
+ // Merge intervals so overlapping input fragments cannot obscure a longer one.
+ const barriers=[];
+ for(const e of inputs){
+  const last=barriers.at(-1);
+  if(last&&e.startMs<=last.endMs)last.endMs=Math.max(last.endMs,e.endMs);
+  else barriers.push({startMs:e.startMs,endMs:e.endMs});
+ }
+ const blocks=[];let output='',length=0,cursor=0,lastStart=-1,lastEnd=-1;
+ const split=()=>{if(output)blocks.push(output);output='';};
+ for(const e of events){
+  if(e.kind!=='session.output_transcript.delta')continue;
+  if(e.startMs<lastStart)return ''; // per-speaker ordering must remain intact
+  let crossed=false;
+  while(cursor<barriers.length&&barriers[cursor].endMs<=e.startMs){
+   const b=barriers[cursor++];
+   if(b.endMs>=lastEnd&&b.startMs>=lastStart)crossed=true;
+  }
+  const b=barriers[cursor];
+  const overlap=!!b&&b.startMs<e.endMs&&b.endMs>e.startMs;
+  if(crossed||overlap)split();
+  lastStart=e.startMs;lastEnd=Math.max(lastEnd,e.endMs);
+  if(overlap)continue;
+  const remaining=160000-length;if(remaining<=0)break;
+  output+=e.detail.slice(0,remaining);length+=Math.min(remaining,e.detail.length);
+ }
+ split();
  return blocks.map(text=>' '+normalize(text)+' ').join('\u0000');
 }
 // Traces must be oldest first. Only a complete normalized paragraph match
@@ -72,3 +110,4 @@ export function orderedCoverage(source,traces){
  }
  return {kind:'complete',confirmed,total:required.length};
 }
+

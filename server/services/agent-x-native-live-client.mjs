@@ -41,7 +41,10 @@ export async function openNativeLive({peer,stream,audio,exchange,onEvent=()=>{},
       if(e.type==='session.started')onEvent({type:e.type});
       else if(e.type==='session.closed'){confirmed=true;onEvent({type:e.type,reason:e.reason});cleanup();}
       else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta'){
-        if(typeof e.delta==='string')onEvent({type:e.type,delta:e.delta});
+        if(typeof e.delta==='string'){
+          const timing=Number.isSafeInteger(e.start_ms)&&Number.isSafeInteger(e.end_ms)&&e.start_ms>=0&&e.end_ms>=e.start_ms?{startMs:e.start_ms,endMs:e.end_ms}:{};
+          onEvent({type:e.type,delta:e.delta,...timing});
+        }
       }else if(e.type==='session.delegation.created'&&e.delegation?.target==='client'&&typeof e.delegation.id==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(e.delegation.id)){
         onEvent({type:e.type,delegationId:e.delegation.id});
       }else if(e.type==='error'){confirmed=true;onEvent({type:'error'});cleanup();}
@@ -90,3 +93,4 @@ export function nativeLiveMediaCounters(reports){
  }
  return counters;
 }
+

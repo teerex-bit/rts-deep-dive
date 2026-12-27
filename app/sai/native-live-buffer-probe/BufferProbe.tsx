@@ -13,7 +13,7 @@ const endpoint='/api/agent-x/private/native-live-buffer-probe';
 const MAX_SECONDS=1800;
 export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,participant=false,returning=false,founder=false}:{trustedOrigin:string;ownerKey:string;lesson:string;label:string;operator:boolean;participant?:boolean;returning?:boolean;founder?:boolean}){
  const audio=useRef<HTMLAudioElement>(null),handle=useRef<Handle|null>(null),peer=useRef<RTCPeerConnection|null>(null),mic=useRef<MediaStream|null>(null),ctx=useRef<AudioContext|null>(null),rec=useRef<MediaRecorder|null>(null);
- const token=useRef(''),guardToken=useRef(''),startTime=useRef(0),timer=useRef<number|null>(null),parts=useRef<Blob[]>([]),entries=useRef<{seconds:number;kind:string;detail:unknown}[]>([]),remote=useRef(false),closed=useRef(false),closing=useRef(false),mounted=useRef(true);
+ const token=useRef(''),guardToken=useRef(''),startTime=useRef(0),timer=useRef<number|null>(null),parts=useRef<Blob[]>([]),entries=useRef<{seconds:number;kind:string;detail:unknown;startMs?:number;endMs?:number}[]>([]),remote=useRef(false),closed=useRef(false),closing=useRef(false),mounted=useRef(true);
  const [busy,setBusy]=useState(false),[status,setStatus]=useState('Not started'),[logs,setLogs]=useState<string[]>([]),[elapsed,setElapsed]=useState(0),[recording,setRecording]=useState(''),[transcript,setTranscript]=useState(''),[ready,setReady]=useState(false);
  const responseDeadline=useRef(createResponseDeadline()),[responseDelayed,setResponseDelayed]=useState(false),[recoveryPending,setRecoveryPending]=useState(false);
  const [speakerMuted,setSpeakerMuted]=useState(false),[guideText,setGuideText]=useState(''),[guidePage,setGuidePage]=useState(''),[founderIntent,setFounderIntent]=useState(false);
@@ -120,7 +120,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
    stage=automated?'silent verification input':'microphone access';
    mic.current=automated?ctx.current.createMediaStreamDestination().stream:await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
    ctx.current.createMediaStreamSource(mic.current).connect(target);
-   log('walkthrough_session',{lesson,voice:'gleam'});
+   log('walkthrough_session',{lesson,voice:'gleam',transcriptTiming:'provider-v1'});
    log('input',automated?'Silent verification — no microphone':'Microphone');stage='media recorder initialization';
    const mime=MediaRecorder.isTypeSupported('audio/webm;codecs=opus')?'audio/webm;codecs=opus':'audio/webm';
    rec.current=new MediaRecorder(target.stream,{mimeType:mime});
@@ -186,7 +186,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
        }
       },1000);
      }else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta'){
-      entries.current.push({seconds:at(),kind:e.type,detail:e.delta});
+      entries.current.push({seconds:at(),kind:e.type,detail:e.delta,startMs:e.startMs,endMs:e.endMs});
       if(e.delta.trim()){if(e.type==='session.input_transcript.delta')coverageLastInput=performance.now();else coverageLastOutput=performance.now();}
       if(participant&&sourceReady&&!automated&&!closed.current&&!closing.current&&!completing.current&&!reviewOpen.current){if(e.type==='session.input_transcript.delta'){if(e.delta.trim()){responseDeadline.current.input(e.delta,performance.now());setResponseDelayed(false);}}else if(responseDeadline.current.output(e.delta)){setResponseDelayed(false);}}else responseDeadline.current.reset();
       if(reviewOpen.current)cadence.observe('input','Founder discussion',performance.now());
@@ -228,6 +228,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  </section>;
  return <section><p aria-live="polite">{backupStatus}</p><button onClick={()=>void verifyBackup()} disabled={busy}>Verify automatic backup (no microphone or AI)</button>{' '}<button onClick={()=>void restore(true)} disabled={busy}>Recover last recording</button>{recovered&&<p><a href={recovered.audio} download="SAI-recovered-last.webm">Recovered audio</a>{' · '}<a href={recovered.transcript} download="SAI-recovered-last.json">Recovered transcript</a></p>}<p role="status">{status} · {Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</p>{operator&&<button onClick={()=>void verifyServer()} disabled={busy||!!recording||!!transcript}>Verify Awaken source and Gleam (server)</button>}{' '}<button onClick={()=>void start(true)} disabled={busy||!!recording||!!transcript}>Verify connection (no microphone)</button>{' '}<button onClick={()=>void start()} disabled={busy||!!recording||!!transcript}>Start {label} live test and recording</button>{' '}<button onClick={end} disabled={!ready}>End test</button><audio ref={audio} autoPlay controls/><p>Wait until Ready appears; SAI will invite you to begin {label}. You may interrupt naturally. Audio and transcript checkpoints save automatically during this test. Use End test for final confirmation; downloads are also available. The 30-minute protective limit remains for this private test.</p><ul>{logs.map((l,i)=><li key={i}>{l}</li>)}</ul>{recording&&<p><a href={recording} download={'SAI-full-'+lesson+'.webm'}>Save test audio</a></p>}{transcript&&<p><a href={transcript} download={'SAI-full-'+lesson+'.json'}>Save transcript and checkpoints</a></p>}</section>
 }
+
 
 
 
