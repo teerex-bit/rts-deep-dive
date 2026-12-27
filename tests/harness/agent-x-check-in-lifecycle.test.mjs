@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {CHECK_IN_MS,CHECK_IN_INSTRUCTION,createTeachingCadence} from '../../server/services/agent-x-teaching-cadence.mjs';
+import {formationRecoveryInstruction} from '../../server/ai/agent-x-formation-prefill.mjs';
+const feed=(c,start,end)=>{let due=[];for(let t=start;t<=end;t+=1000)if(c.observe('output',' teaching',t))due.push(t);return due;};
+test('each due notice is single-use and cannot recur while awaiting a natural boundary',()=>{const c=createTeachingCadence();assert.deepEqual(feed(c,0,CHECK_IN_MS),[CHECK_IN_MS]);assert.deepEqual(feed(c,CHECK_IN_MS+1000,CHECK_IN_MS*3),[]);});
+test('actual check-in consumes the notice even without participant response; silence is not counted',()=>{const c=createTeachingCadence();feed(c,0,CHECK_IN_MS);assert.equal(c.observe('output',' Is this making sense?',CHECK_IN_MS+1000),false);const start=CHECK_IN_MS+60000;assert.deepEqual(feed(c,start,start+CHECK_IN_MS),[start+CHECK_IN_MS]);});
+test('participant exchange consumes due notice and conversation interval resets',()=>{const c=createTeachingCadence();feed(c,0,CHECK_IN_MS);assert.equal(c.observe('input','Let me ask something',CHECK_IN_MS+1000),false);const start=CHECK_IN_MS+4000;assert.deepEqual(feed(c,start,start+CHECK_IN_MS),[start+CHECK_IN_MS]);});
+test('standing and due instructions preserve natural conversation and explicitly expire timer authorization',()=>{assert.match(CHECK_IN_INSTRUCTION,/one-use notice/i);assert.match(CHECK_IN_INSTRUCTION,/expires as soon as the question is spoken \(not when the participant answers\)/);assert.match(CHECK_IN_INSTRUCTION,/do not interrupt, repeat a question, or impose another pause/);assert.match(CHECK_IN_INSTRUCTION,/finish the current thought/i);assert.match(CHECK_IN_INSTRUCTION,/never reuse this notice/i);const standing=formationRecoveryInstruction('become-first','become-second','24h');assert.match(standing,/ongoing participant exchange/);assert.match(standing,/single-use/);assert.match(standing,/expires when the question is spoken/);});
+
