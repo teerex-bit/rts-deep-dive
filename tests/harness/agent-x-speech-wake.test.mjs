@@ -29,7 +29,8 @@ test('speech-wake transport reports prepared connection without waiting for infe
  const listeners={},channelListeners={},events=[];
  const ch={readyState:'open',addEventListener:(k,f)=>channelListeners[k]=f,close(){},send(){}};
  const peer={iceGatheringState:'complete',localDescription:{sdp:'offer'},addTrack(){},addEventListener:(k,f)=>listeners[k]=f,createDataChannel:()=>ch,createOffer:async()=>({sdp:'offer'}),setLocalDescription:async()=>{},setRemoteDescription:async()=>{},close(){}};
- const mic={getTracks:()=>[],getAudioTracks:()=>[]},audio={play:async()=>{}};
+ const micTrack={kind:'audio',enabled:false,readyState:'live',stop(){}};
+ const mic={getTracks:()=>[micTrack],getAudioTracks:()=>[micTrack]},audio={play:async()=>{}};
  const gate=client.createNativeLiveStartupGate();
  await client.openNativeLive({peer,stream:mic,audio,outputGate:gate,speechWake:true,exchange:async()=>({sdp:'answer'}),makeStream:t=>({getAudioTracks:()=>[t]}),onEvent:e=>events.push(e),setTimer:()=>1,clearTimer(){}});
  assert.equal(events[0]?.type,'session.transport_ready');
@@ -44,9 +45,54 @@ test('speech-wake transport reports prepared connection without waiting for infe
  assert.equal(remote.enabled,false);
  assert.equal(events.at(-1).type,'session.startup_output');
  assert.equal(events.at(-1).delta,undefined);
+ micTrack.enabled=true;
  emit({type:'session.input_transcript.delta',delta:'Okay',start_ms:1000,end_ms:1400});assert.equal(remote.enabled,true);
  emit({type:'session.output_transcript.delta',delta:'Let’s begin',start_ms:1500,end_ms:2000});
  assert.deepEqual(events.slice(-2).map(e=>e.delta),['Okay','Let’s begin']);
+});
+
+test('live trace regression: first valid listening-window input opens the gate even without a resumed event',async()=>{
+ const listeners={},channelListeners={},events=[];
+ const ch={readyState:'open',addEventListener:(k,f)=>channelListeners[k]=f,close(){},send(){}};
+ const peer={iceGatheringState:'complete',localDescription:{sdp:'offer'},addTrack(){},addEventListener:(k,f)=>listeners[k]=f,createDataChannel:()=>ch,createOffer:async()=>({sdp:'offer'}),setLocalDescription:async()=>{},setRemoteDescription:async()=>{},close(){}};
+ const micTrack={kind:'audio',enabled:false,readyState:'live',stop(){}};
+ const mic={getTracks:()=>[micTrack],getAudioTracks:()=>[micTrack]},audio={play:async()=>{}};
+ const gate=client.createNativeLiveStartupGate();
+ await client.openNativeLive({peer,stream:mic,audio,outputGate:gate,speechWake:true,exchange:async()=>({sdp:'answer'}),makeStream:t=>({getAudioTracks:()=>[t]}),onEvent:e=>events.push(e),setTimer:()=>1,clearTimer(){}});
+ const remote={kind:'audio',enabled:true};listeners.track({track:remote});
+ const emit=e=>channelListeners.message({data:JSON.stringify(e)});
+ // Real post-greeting case: the microphone is on; the service delivers an
+ // input transcript first (9.0s) and output next, but no wake-status event.
+ micTrack.enabled=true;
+ emit({type:'session.input_transcript.delta',delta:'I am ready',start_ms:8600,end_ms:8800});
+ assert.equal(remote.enabled,true);
+ assert.equal(events.at(-1).type,'session.input_transcript.delta');
+ emit({type:'session.output_transcript.delta',delta:'Let us continue',start_ms:9000,end_ms:9200});
+ assert.equal(events.at(-1).type,'session.output_transcript.delta');
+ emit({type:'session.resumed'});
+ assert.equal(gate.ready,true);
+});
+test('wake notification cannot release output or accept input while microphone is gated',async()=>{
+ const listeners={},channelListeners={},events=[];
+ const ch={readyState:'open',addEventListener:(k,f)=>channelListeners[k]=f,close(){},send(){}};
+ const peer={iceGatheringState:'complete',localDescription:{sdp:'offer'},addTrack(){},addEventListener:(k,f)=>listeners[k]=f,createDataChannel:()=>ch,createOffer:async()=>({sdp:'offer'}),setLocalDescription:async()=>{},setRemoteDescription:async()=>{},close(){}};
+ const micTrack={kind:'audio',enabled:false,readyState:'live',stop(){}};
+ const mic={getTracks:()=>[micTrack],getAudioTracks:()=>[micTrack]},audio={play:async()=>{}};
+ const gate=client.createNativeLiveStartupGate();
+ await client.openNativeLive({peer,stream:mic,audio,outputGate:gate,speechWake:true,exchange:async()=>({sdp:'answer'}),makeStream:t=>({getAudioTracks:()=>[t]}),onEvent:e=>events.push(e),setTimer:()=>1,clearTimer(){}});
+ const remote={kind:'audio',enabled:true};listeners.track({track:remote});
+ const emit=e=>channelListeners.message({data:JSON.stringify(e)});
+ emit({type:'session.resumed'});
+ emit({type:'session.input_transcript.delta',delta:'Echo or premature input',start_ms:100,end_ms:300});
+ assert.equal(remote.enabled,false);assert.equal(events.at(-1).type,'session.startup_input');
+ emit({type:'session.output_transcript.delta',delta:'Premature response',start_ms:400,end_ms:500});
+ assert.equal(remote.enabled,false);assert.equal(events.at(-1).type,'session.startup_output');
+ // Absence or invalid timing is not sufficient evidence, even with mic on.
+ micTrack.enabled=true;
+ emit({type:'session.input_transcript.delta',delta:'Untimed input'});
+ assert.equal(remote.enabled,false);assert.equal(events.at(-1).type,'session.startup_input');
+ emit({type:'session.input_transcript.delta',delta:'Okay',start_ms:9500,end_ms:9700});
+ assert.equal(remote.enabled,true);assert.equal(events.at(-1).type,'session.input_transcript.delta');
 });
 
 test('both fixed voice assets must decode before a live connection can be started',async()=>{

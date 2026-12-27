@@ -68,6 +68,13 @@ test('actual participant connection prepares source and resume in the initial co
  assert.match(ui,/playOpeningClip\('followup'\)/);
  assert.match(ui,/},5000\)/);
  assert.match(ui,/Unexpected provider startup speech — certification failed/);
+ const wake=ui.slice(ui.indexOf("if(speechWake&&e.type==='session.resumed')"),ui.indexOf("if(speechWake&&e.type==='session.input_transcript.delta'"));
+ assert.match(wake,/provider wake status received/);
+ assert.doesNotMatch(wake,/participantHeard\(|track.enabled=true|stopOpening\(/);
+ assert.match(ui,/app_listening.*greeting-complete/);
+ assert.match(ui,/app_listening.*followup-start/);
+ assert.match(ui,/app_listening.*followup-complete/);
+
  assert.ok(ui.indexOf('await loadParticipantOpening(')<ui.indexOf("request('start',{sdp"));
  assert.match(route,/configureParticipantSpeechWake\(payload/);
  assert.match(route,/initialSourceReady:true,resumeNumber:initialAnchor\?\.number/);

@@ -170,14 +170,16 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
      if(closed.current||closing.current)return;
      openingController.greetingFinished();
      mic.current?.getAudioTracks().forEach(track=>{track.enabled=true});
+     log('app_listening',{open:true,phase:'greeting-complete'});
      setStatus('Ready — let SAI know when you are ready');
      openingTimer.current=window.setTimeout(()=>{
       openingTimer.current=null;
       if(closed.current||closing.current||!openingController.check())return;
       // Prevent the app's own loudspeaker from waking Live during the check-in.
       mic.current?.getAudioTracks().forEach(track=>{track.enabled=false});
+      log('app_listening',{open:false,phase:'followup-start'});
       void playOpeningClip('followup').then(()=>{
-       if(!closed.current&&!closing.current){mic.current?.getAudioTracks().forEach(track=>{track.enabled=true});setStatus('Ready — let SAI know when you are ready');}
+       if(!closed.current&&!closing.current){mic.current?.getAudioTracks().forEach(track=>{track.enabled=true});log('app_listening',{open:true,phase:'followup-complete'});setStatus('Ready — let SAI know when you are ready');}
       }).catch(()=>void recover('Fixed readiness check-in unavailable'));
      },5000);
     }catch{await recover('Fixed greeting unavailable');}
@@ -208,9 +210,11 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
       return;
      }
      if(speechWake&&e.type==='session.resumed'){
-      openingController.participantHeard();stopOpening();
-      mic.current?.getAudioTracks().forEach(track=>{track.enabled=true});
-      log('session','provider woke on microphone speech');
+      // Advisory only. A VAD wake may be delivered late, on ambient
+      // sound, or while the app has intentionally gated its microphone.
+      // Never cancel the invitation, enable the mic, or admit audio on
+      // this notification alone. The accepted timed input does that.
+      log('session','provider wake status received');
       return;
      }
      if(speechWake&&e.type==='session.input_transcript.delta'&&e.delta.trim()){

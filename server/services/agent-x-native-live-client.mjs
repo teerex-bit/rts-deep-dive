@@ -12,7 +12,7 @@ export function createNativeLiveStartupGate(){
 }
 export async function openNativeLive({peer,stream,audio,exchange,outputGate,speechWake=false,onEvent=()=>{},onStage=()=>{},onMedia=()=>{},makeStream=track=>new MediaStream([track]),setTimer=setTimeout,clearTimer=clearTimeout,deadlineMs=60000}){
   if(!peer||!stream||!audio||typeof exchange!=='function')throw Error('Missing browser audio transport');
-  let ended=false,ready=false,closing=false,confirmed=false,timer,drain,channel,answerApplied=false,woke=false;
+  let ended=false,ready=false,closing=false,confirmed=false,timer,drain,channel,answerApplied=false;
   const transportReady=()=>{if(speechWake&&!ended&&!ready&&answerApplied&&channel?.readyState==='open'){ready=true;onEvent({type:'session.transport_ready'});}};
   const cleanup=()=>{
     if(ended)return;ended=true;clearTimer(timer);clearTimer(drain);
@@ -51,14 +51,21 @@ export async function openNativeLive({peer,stream,audio,exchange,outputGate,spee
       if(e.type==='session.started'&&!speechWake)ready=true;
       // Expose only status and transcripts, not echoed startup instructions.
       if(e.type==='session.started'&&!speechWake)onEvent({type:e.type});
-      else if(e.type==='session.resumed'&&speechWake){woke=true;onEvent({type:e.type});}
+      else if(e.type==='session.resumed'&&speechWake){onEvent({type:e.type});}
       else if(e.type==='session.closed'){confirmed=true;onEvent({type:e.type,reason:e.reason});cleanup();}
       else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta'){
         if(typeof e.delta==='string'){
           const timing=Number.isSafeInteger(e.start_ms)&&Number.isSafeInteger(e.end_ms)&&e.start_ms>=0&&e.end_ms>=e.start_ms?{startMs:e.start_ms,endMs:e.end_ms}:{};
-          // Startup speech is not conversation or delivery evidence when the
-          // remote audio and microphone are intentionally gated.
-          if(speechWake&&ready&&woke&&e.type==='session.input_transcript.delta'&&e.delta.trim())outputGate?.release();
+          // A wake-status event is advisory: the provider may deliver
+          // the first timed input transcript before it, or omit it on
+          // the browser channel. Only actual enabled microphone capture
+          // and nonempty timed input after transport readiness can open
+          // the initial remote output gate. Never open on wake alone,
+          // while a fixed app clip has the microphone disabled, or on
+          // an untimed transcript that cannot prove ordered delivery.
+          if(speechWake&&ready&&!outputGate?.ready&&e.type==='session.input_transcript.delta'&&e.delta.trim()&&
+              Number.isSafeInteger(timing.startMs)&&timing.endMs>timing.startMs&&
+              stream.getAudioTracks().some(track=>track.enabled===true&&track.readyState!=='ended'))outputGate?.release();
           if(outputGate&&!outputGate.ready){
             if(e.delta.trim())onEvent({type:e.type==='session.output_transcript.delta'?'session.startup_output':'session.startup_input',...timing});
             return;
