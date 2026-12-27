@@ -57,3 +57,21 @@ test('both fixed voice assets must decode before a live connection can be starte
  await assert.rejects(client.loadParticipantOpening({fetcher:async url=>({ok:!url.includes('followup'),arrayBuffer:async()=>new Uint8Array([1]).buffer}),decode:async()=>({duration:3})}),/unavailable/);
  await assert.rejects(client.loadParticipantOpening({fetcher:async()=>({ok:true,arrayBuffer:async()=>new Uint8Array([1]).buffer}),decode:async()=>({duration:0})}),/invalid/);
 });
+
+test('reviewed fixed Gleam audio assets are installed with matching wording and byte hashes',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const {createHash}=await import('node:crypto');
+ const root=new URL('../../public/sai/startup/',import.meta.url);
+ const manifest=JSON.parse(readFileSync(new URL('manifest.json',root),'utf8'));
+ assert.equal(manifest.model,'gpt-live-1.1');
+ assert.equal(manifest.voice,'gleam');
+ for(const name of ['greeting','followup']){
+  const item=manifest.clips[name];
+  assert.equal(item.transcript,client.PARTICIPANT_OPENING_COPY[name]);
+  assert.equal(item.file,name+'.mp3');
+  assert.ok(item.durationSeconds>0.4&&item.durationSeconds<20);
+  const bytes=readFileSync(new URL(item.file,root));
+  assert.ok(bytes.length>1000&&bytes.length<512000);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),item.sha256);
+ }
+});

@@ -1,0 +1,20 @@
+{
+  "model": "gpt-live-1.1",
+  "voice": "gleam",
+  "clips": {
+    "greeting": {
+      "file": "greeting.mp3",
+      "transcript": "Hi, I'm Sai, your AI formation guide. I'm getting things ready. Let me know when you're ready.",
+      "sourceWavSha256": "1a309e4481ed199ec5a293469f79f9d85042d672dcf18ee87f1aa84c2f6a0ce5",
+      "sha256": "fb31e8ee2b913056cfbc3a86cf3f5a95b81e808352bb70a0f6b7304388e93d0a",
+      "durationSeconds": 6.288
+    },
+    "followup": {
+      "file": "followup.mp3",
+      "transcript": "I'm ready. Are you ready?",
+      "sourceWavSha256": "973ea891fa1496a90fddbca61983bfed362efe56347e0f4e94137d7db98262d8",
+      "sha256": "2ec940fdbab50dface604ed1253bf593c30b731d928addff6bdafa759fc540cc",
+      "durationSeconds": 2.424
+    }
+  }
+}
