@@ -119,7 +119,9 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
    ctx.current=new AudioContext();await ctx.current.resume();target=ctx.current.createMediaStreamDestination();
    stage=automated?'silent verification input':'microphone access';
    mic.current=automated?ctx.current.createMediaStreamDestination().stream:await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
-   ctx.current.createMediaStreamSource(mic.current).connect(target);
+   // Keep participant input gated until the authoritative resume number is loaded.
+    if(participant&&!automated)mic.current.getAudioTracks().forEach(track=>{track.enabled=false});
+    ctx.current.createMediaStreamSource(mic.current).connect(target);
    log('walkthrough_session',{lesson,voice:'gleam',transcriptTiming:'provider-v1'});
    log('input',automated?'Silent verification — no microphone':'Microphone');stage='media recorder initialization';
    const mime=MediaRecorder.isTypeSupported('audio/webm;codecs=opus')?'audio/webm;codecs=opus':'audio/webm';
@@ -134,13 +136,13 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
    pc.addEventListener('connectionstatechange',()=>{if(!closed.current)log('peer',pc.connectionState)});
    pc.addEventListener('icegatheringstatechange',()=>{if(!closed.current)log('gathering',pc.iceGatheringState)});
    function beginPrefill(){
-    if(!startTime.current||!heard||prefillStarted||closed.current||closing.current)return;
+    if(!startTime.current||(!participant&&!heard)||prefillStarted||closed.current||closing.current)return;
     prefillStarted=true;setStatus('Connected — loading approved '+label);
     void (async()=>{try{
      const response=await request('prefill',{token:token.current});
      if(closed.current||closing.current)return;
      log('buffer',{kind:'complete session preloaded',lesson,acknowledged:response.count});
-     sourceReady=true;historyRelease.markReady();setPrefilled(true);setStatus(automated?'Ready — verification will close shortly':participant?'Ready — speak with SAI':'Ready — SAI will guide you into '+label);
+     sourceReady=true;if(participant&&!automated)mic.current?.getAudioTracks().forEach(track=>{track.enabled=true});historyRelease.markReady();setPrefilled(true);setStatus(automated?'Ready — verification will close shortly':participant?'Ready — speak with SAI':'Ready — SAI will guide you into '+label);
      if(automated)window.setTimeout(end,15000);
     }catch{if(!closed.current&&!closing.current){log('buffer','Prefill failed; no complete source claim');end()}}})();
    }
@@ -153,9 +155,9 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
      if(participant&&!automated)historyRelease.observe(e);
      if(e.type==='session.started'){
       if(startTime.current)return;
-      startTime.current=performance.now();setReady(true);setStatus('Connected — waiting for SAI greeting');log('session','provider confirmed started');
+      startTime.current=performance.now();setReady(true);setStatus(participant?'Connected — loading your paragraph position':'Connected — waiting for SAI greeting');log('session','provider confirmed started');
       beginPrefill();
-      window.setTimeout(()=>{if(!heard&&!closed.current&&!closing.current){log('speech','No provider greeting received; closing without claiming readiness');end()}},45000);
+      window.setTimeout(()=>{if(!heard&&!closed.current&&!closing.current&&!participant){log('speech','No provider greeting received; closing without claiming readiness');end()}},45000);
       timer.current=window.setInterval(()=>{
        if(closed.current||closing.current)return;
        const seconds=at();setElapsed(seconds);

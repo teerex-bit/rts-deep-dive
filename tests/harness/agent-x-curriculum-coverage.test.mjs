@@ -63,3 +63,27 @@ test('WebRTC transport preserves provider times for the actual coverage trace',a
  emit({type:'session.output_transcript.delta',delta:'invalid',start_ms:400,end_ms:300});
  assert.deepEqual(events.at(-1),{type:'session.output_transcript.delta',delta:'invalid'});
 });
+
+test('Become opening identity is not a repeatable teaching checkpoint',()=>{
+ const become={sessionKey:'become-first',scriptVersion:'d422bd6239e7a80af451751e3f0f9dc3a703724d4f1276841fffd3b89e0b798c',paragraphs:Array.from({length:142},(_,i)=>'Synthetic authored paragraph '+i+' must be delivered in full.')};
+ assert.equal(requiredParagraphs(become)[0].index,12);
+});
+test('timed full paragraph spoken before late buffer acknowledgement counts when authenticated buffer ultimately succeeds',()=>{
+ const t=timedTrace([timed('output',full[0],100,1000),timed('input','Wait',1200,1400),timed('output',full[1],1500,2500)]);
+ const ready=t.splice(1,1)[0];t.splice(3,0,ready);
+ const r=orderedCoverage(source,[t]);assert.equal(r.confirmed,2);
+});
+test('timed speech without eventual buffer acknowledgement does not count',()=>{
+ const t=timedTrace([timed('output',full[0],100,1000)]);t.splice(1,1);
+ assert.equal(orderedCoverage(source,[t]).confirmed,0);
+});
+test('participant microphone is gated before media connection and released after the acknowledged prefill',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const client=await readFile(new URL('../../app/sai/native-live-buffer-probe/BufferProbe.tsx',import.meta.url),'utf8');
+ const gate=client.indexOf('mic.current.getAudioTracks().forEach(track=>{track.enabled=false})');
+ const connect=client.indexOf('const h=await openNativeLive');
+ const ack=client.indexOf("const response=await request('prefill'");
+ const release=client.indexOf('mic.current?.getAudioTracks().forEach(track=>{track.enabled=true})');
+ assert.ok(gate>0&&gate<connect&&ack>0&&release>ack&&release<connect);
+ assert.match(client,/if\(!startTime\.current\|\|\(!participant&&!heard\)\|\|prefillStarted/);
+});
