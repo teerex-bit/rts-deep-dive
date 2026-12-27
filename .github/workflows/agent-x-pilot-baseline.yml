@@ -7,6 +7,7 @@ on:
       - work/sai-scripture-context-followup-20261226
       - work/sai-paragraph-checkpoints-20261226
       - work/sai-scripture-ambiguous-context-20261226
+      - work/sai-startup-gate-20261227
   workflow_dispatch:
 permissions:
   contents: read
@@ -55,3 +56,4 @@ jobs:
       - name: Stop local Supabase
         if: always()
         run: npx supabase stop --workdir . --no-backup
+

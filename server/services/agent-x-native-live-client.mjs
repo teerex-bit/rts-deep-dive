@@ -1,7 +1,16 @@
 // Browser-side, dependency-injected WebRTC transport for the native SAI proof.
 // The application session endpoint must be authenticated and reserve its
 // maximum paid lifetime before returning a peer answer.
-export async function openNativeLive({peer,stream,audio,exchange,onEvent=()=>{},onStage=()=>{},onMedia=()=>{},makeStream=track=>new MediaStream([track]),setTimer=setTimeout,clearTimer=clearTimeout,deadlineMs=60000}){
+// Disable incoming audio at the track, not the speaker element: the same
+// track also feeds the recording graph. A participant's separate Mute
+// setting on the player is not touched.
+export function createNativeLiveStartupGate(){
+  let ready=false;const tracks=new Set();
+  return {get ready(){return ready},attach(stream){
+    for(const track of stream.getAudioTracks()){tracks.add(track);if(!ready)track.enabled=false;}
+  },release(){if(ready)return;ready=true;for(const track of tracks)track.enabled=true;tracks.clear();}};
+}
+export async function openNativeLive({peer,stream,audio,exchange,outputGate,onEvent=()=>{},onStage=()=>{},onMedia=()=>{},makeStream=track=>new MediaStream([track]),setTimer=setTimeout,clearTimer=clearTimeout,deadlineMs=60000}){
   if(!peer||!stream||!audio||typeof exchange!=='function')throw Error('Missing browser audio transport');
   let ended=false,ready=false,closing=false,confirmed=false,timer,drain,channel;
   const cleanup=()=>{
@@ -26,6 +35,7 @@ export async function openNativeLive({peer,stream,audio,exchange,onEvent=()=>{},
       if(ended||event.track?.kind==='video')return;
       const incoming=event.track?makeStream(event.track):event.streams?.[0];
       if(!incoming)return;
+      outputGate?.attach(incoming);
       audio.srcObject=incoming;
       onMedia('Remote audio track received');
       if(typeof audio.play==='function')Promise.resolve().then(()=>audio.play()).then(()=>{
@@ -43,6 +53,12 @@ export async function openNativeLive({peer,stream,audio,exchange,onEvent=()=>{},
       else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta'){
         if(typeof e.delta==='string'){
           const timing=Number.isSafeInteger(e.start_ms)&&Number.isSafeInteger(e.end_ms)&&e.start_ms>=0&&e.end_ms>=e.start_ms?{startMs:e.start_ms,endMs:e.end_ms}:{};
+          // Startup speech is not conversation or delivery evidence when the
+          // remote audio and microphone are intentionally gated.
+          if(outputGate&&!outputGate.ready){
+            if(e.delta.trim())onEvent({type:e.type==='session.output_transcript.delta'?'session.startup_output':'session.startup_input',...timing});
+            return;
+          }
           onEvent({type:e.type,delta:e.delta,...timing});
         }
       }else if(e.type==='session.delegation.created'&&e.delegation?.target==='client'&&typeof e.delegation.id==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(e.delegation.id)){
@@ -93,4 +109,5 @@ export function nativeLiveMediaCounters(reports){
  }
  return counters;
 }
+
 

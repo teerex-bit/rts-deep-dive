@@ -4,3 +4,5 @@ export function formationRecoveryInstruction(key:string,nextKey:string|null,prac
 export const fixedJesusResponse:string;
 export const returningIdentity:string;
 export function formationWelcomeInstruction(first:boolean):string;
+export function participantStartupInstruction(firstIntroduction:boolean):string;
+

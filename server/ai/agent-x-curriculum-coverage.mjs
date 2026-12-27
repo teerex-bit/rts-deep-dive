@@ -47,6 +47,17 @@ function guideOutput(trace,lesson){
  // A completed, acknowledged session can contain exact teaching before the
  // client's buffer acknowledgement reaches its trace. Use provider-timed
  // speech from this same lesson; the eventual ACK remains mandatory.
+ if(identity.detail.startupGate==='participant-v1'){
+  // New gated recordings intentionally suppress startup audio. Never grant
+  // credit before readiness or the first actual participant utterance, even
+  // if a delayed output delta arrives after the client's readiness marker.
+  const postReady=trace.slice(ready+1);
+  if(postReady.some(e=>['session.input_transcript.delta','session.output_transcript.delta'].includes(e?.kind)&&typeof e.detail==='string'&&e.detail.length&&(!Number.isSafeInteger(e.startMs)||!Number.isSafeInteger(e.endMs)||e.startMs<0||e.endMs<e.startMs)))return '';
+  const firstInput=postReady.filter(e=>e?.kind==='session.input_transcript.delta'&&typeof e.detail==='string'&&e.detail.trim())
+   .sort((a,b)=>a.startMs-b.startMs)[0];
+  if(!firstInput||!Number.isSafeInteger(firstInput.startMs)||!Number.isSafeInteger(firstInput.endMs)||firstInput.startMs<0||firstInput.endMs<firstInput.startMs)return '';
+  return timedGuideOutput(postReady.filter(e=>e?.kind!=='session.output_transcript.delta'||(Number.isSafeInteger(e.startMs)&&e.startMs>=firstInput.endMs)));
+ }
  if(identity.detail.transcriptTiming==='provider-v1')return timedGuideOutput(trace);
  // A participant utterance interrupts the proof stream. Do not allow
  // a partial paragraph to be certified by joining across the interruption.
@@ -128,4 +139,5 @@ export function orderedCoverage(source,traces){
  }
  return {kind:'complete',confirmed,total:required.length};
 }
+
 

@@ -10,7 +10,7 @@ import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
 import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
 import {releaseCurriculumInstruction} from '../../../../../server/ai/agent-x-native-resume.mjs';
 import {orderedCoverage,requiredParagraphs,numberedSessionParagraphs} from '../../../../../server/ai/agent-x-curriculum-coverage.mjs';
-import {formationPrefill,formationRecoveryInstruction,formationWelcomeInstruction} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
+import {formationPrefill,formationRecoveryInstruction,participantStartupInstruction} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
 import {privatePracticeSkips} from '../../../../../server/services/agent-x-practice-skips';
 import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
 import {saiHistoryRepository} from '../../../../../server/data/history-repository';
@@ -356,6 +356,10 @@ export async function POST(req:Request){
    }
    const final=source.commands[source.commands.length-1];
    final.content=releaseCurriculumInstruction(final.content,anchor,!!participantState);
+   if(participant){
+    final.content+=' Wait silently for the first real participant utterance before welcoming or speaking.';
+    if(final.content.length>2000)throw Error('Readiness instruction exceeds packet bound');
+   }
    console.info('SAI_PREFILL_RESUME_MARKER',anchor?anchor.number:'none');
    // Longer sessions can require more sequential, acknowledged sideband packets.
    // Keep an absolute bound and fail promptly on a stalled individual packet.
@@ -407,7 +411,8 @@ export async function POST(req:Request){
    }
   if(user.email?.trim().toLowerCase()===config.email)payload.session.instructions+=" You are speaking with the verified founder account. If the participant explicitly says Founder correction, interrupt the authored teaching and discuss the issue conversationally. The application may prompt for a privately typed passcode once per live session; direct the founder to the on-screen control if needed, never ask for the code aloud or affirm an unlock or saved correction. Continue ends discussion, not session authorization. Offer precise wording for a proposed correction; do not apply, promote, or alter any approved source during review. The founder can explicitly save a proposal in the app for later review. When the founder says the standalone command Continue, end the correction discussion and resume the interrupted authored teaching at the last reliable complete sentence, without skipping. The spoken phrase alone authorizes no writes.";
   if(participant)payload.session.instructions=payload.session.instructions.replace('This is a private spoken test of the selected RTS session with a real participant.','This is the participant’s private live Formation journey.').replace('Do not invent participant responses or claim participant progress has been saved.','Do not invent participant responses or claim participant progress has been saved. Invite the participant to finish only when the complete authored session and ensuing questions conclude.');
-  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:participantState?(key==='introduction'&&participantState.mode!=='welcome-back-and-restart'?formationWelcomeInstruction(true).replace('Before we begin, is there anything you’d like to ask?','I’ll invite your questions as soon as the lesson is ready.'):'Say warmly: Welcome back! I’m Sai, your AI formation guide. I’m getting your place ready. Do not ask for assent, ask a question, or begin teaching yet; wait for the final server readiness instruction. Then invite questions and readiness once and resume at the supplied numbered paragraph.'):'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
+  if(participant)payload.session.instructions=payload.session.instructions.replace('Give the required greeting and allow questions.','Remain silent until the final readiness instruction and actual participant speech; then give the required greeting and allow questions.');
+  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:participantState?participantStartupInstruction(key==='introduction'&&participantState.mode!=='welcome-back-and-restart'):'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
   stage='provider_request';
   dispatch=true;
   const r=await postNativeLiveSession(config.apiKey,payload);
@@ -449,6 +454,7 @@ export async function POST(req:Request){
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);
  }
 }
+
 
 
 
