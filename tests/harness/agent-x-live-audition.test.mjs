@@ -18,8 +18,8 @@ function fixture({allowed=true,budget=true}={}){
 }
 async function tick(){for(let i=0;i<15;i++)await Promise.resolve();}
 async function start(f){f.client.message('begin');await tick();f.provider.emit('open');f.provider.message({type:'session.started'});}
-test('native British voice, duration reservation, private no-storage/no managed backend',()=>{
- const start=liveStartMessage();assert.equal(start.session.model,'gpt-live-1.2');assert.equal(start.session.audio.output.voice,'vesper');assert.equal(start.session.store,false);assert.equal(start.session.delegation.type,'client');assert.equal(LIVE_RESERVATION_MICROUSD,200000);
+test('founder-approved Gleam GPT-Live 1.1 voice, duration reservation, private no-storage/no managed backend',()=>{
+ const start=liveStartMessage();assert.equal(start.session.model,'gpt-live-1.1');assert.equal(start.session.audio.output.voice,'gleam');assert.equal(start.session.store,false);assert.equal(start.session.delegation.type,'client');assert.equal(LIVE_RESERVATION_MICROUSD,200000);
  assert.equal(containsSample(LIVE_SAMPLE.replace('SAI','Sigh')),true);assert.equal(containsSample(LIVE_SAMPLE.replace('SAI','Say')),false);
 });
 test('no provider connection before consent and authorization/budget',async()=>{

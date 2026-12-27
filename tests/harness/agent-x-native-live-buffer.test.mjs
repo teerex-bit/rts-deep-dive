@@ -21,6 +21,11 @@ test('rejects unapproved command shapes before opening a socket',async()=>{
 });
 test('timeout detaches and never declares delivery',async()=>{
  const {s,connect}=setup({ack:false});
- await assert.rejects(appendNativeLiveBuffer('live_test',{connect,commands:[{type:'session.thinking.append',content:'Fixture.',delegation_id:null}],timeoutMs:100}),/not acknowledged/);
- assert.equal(s.detached,1);
+ await assert.rejects(appendNativeLiveBuffer('live_test',{connect,commands:[{type:'session.thinking.append',content:'Fixture.',delegation_id:null}],timeoutMs:100}),{message:'Live buffer deadline',stage:'deadline',acknowledged:0,total:1});
+ assert.equal(s.detached,1);assert.equal(s.sent.length,1);assert.ok(!s.sent.some(c=>c.type==='session.close'));
+});
+test('a missing acknowledgement trips the stall deadline without closing the primary session',async()=>{
+ const {s,connect}=setup({ack:false});
+ await assert.rejects(appendNativeLiveBuffer('live_test',{connect,commands:[{type:'session.thinking.append',content:'Fixture.',delegation_id:null}],timeoutMs:5000,stallMs:100}),{message:'Live buffer ack_stalled',stage:'ack_stalled',acknowledged:0,total:1});
+ assert.equal(s.detached,1);assert.equal(s.sent.length,1);assert.ok(!s.sent.some(c=>c.type==='session.close'));
 });

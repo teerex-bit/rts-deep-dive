@@ -16,8 +16,14 @@ test('each successful guard request runs for two minutes or less, then the deadl
  while(now<claim.deadline)await runProbeGuard(claim,deps);
  assert.deepEqual(steps,[...Array(15).fill(120000),30000]);assert.equal(next,15);assert.equal(close,1);
 });
-test('a failed continuation closes early rather than running unbounded',async()=>{
- let now=10000,closed=0;
- await runProbeGuard(claim,{now:()=>now,wait:async ms=>{now+=ms},continueGuard:async()=>false,close:async()=>{closed++}});
- assert.equal(now,130000);assert.equal(closed,1);
+test('two failed continuations close early after one bounded two-second retry',async()=>{
+ let now=10000,closed=0,attempts=0;const waits=[],reports=[];
+ await runProbeGuard(claim,{now:()=>now,wait:async ms=>{waits.push(ms);now+=ms},continueGuard:async()=>{attempts++;return false},close:async id=>{assert.equal(id,claim.sessionId);closed++},report:r=>reports.push(r)});
+ assert.deepEqual(waits,[120000,2000]);assert.equal(attempts,2);assert.equal(now,132000);assert.equal(closed,1);assert.deepEqual(reports,['continuation_retry','early_close_confirmed']);
+});
+test('a single transient continuation failure recovers without changing the authenticated deadline',async()=>{
+ let now=10000,attempts=0;const waits=[],reports=[];
+ const originalDeadline=claim.deadline;
+ await runProbeGuard(claim,{now:()=>now,wait:async ms=>{waits.push(ms);now+=ms},continueGuard:async()=>++attempts===2,close:async()=>assert.fail('closed a recovered session'),report:r=>reports.push(r)});
+ assert.deepEqual(waits,[120000,2000]);assert.equal(attempts,2);assert.equal(now,132000);assert.equal(claim.deadline,originalDeadline);assert.deepEqual(reports,['continuation_retry','continuation_recovered']);
 });
