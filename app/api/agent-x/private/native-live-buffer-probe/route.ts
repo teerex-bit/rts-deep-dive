@@ -10,7 +10,7 @@ import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
 import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
 import {releaseCurriculumInstruction} from '../../../../../server/ai/agent-x-native-resume.mjs';
 import {orderedCoverage,requiredParagraphs,numberedSessionParagraphs} from '../../../../../server/ai/agent-x-curriculum-coverage.mjs';
-import {formationPrefill,formationRecoveryInstruction,participantStartupInstruction} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
+import {formationPrefill,formationRecoveryInstruction,formationWelcomeInstruction} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
 import {privatePracticeSkips} from '../../../../../server/services/agent-x-practice-skips';
 import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
 import {saiHistoryRepository} from '../../../../../server/data/history-repository';
@@ -20,7 +20,7 @@ import {recordingGuardClaim,recordingGuardToken,startRecordingGuard,pulseRecordi
 import {approvedClosingText,recordingContextuallyReachedClosing} from '../../../../../server/services/agent-x-native-completion.mjs';
 import {agentXSessions,type AgentXSessionKey} from '../../../../../domain/agent-x-sessions';
 import {walkthroughEmailAllowed} from '../../../../../server/services/agent-x-walkthrough-auth';
-import {nativeLiveConfig,nativeLiveAnswer,nativeLiveOffer} from '../../../../../server/services/agent-x-native-live.mjs';
+import {nativeLiveConfig,nativeLiveAnswer,nativeLiveOffer,configureParticipantSpeechWake} from '../../../../../server/services/agent-x-native-live.mjs';
 import {nativeLiveSidebandTransport} from '../../../../../server/ai/agent-x-native-live-sideband.mjs';
 import {nativeLiveSourceTransport,postNativeLiveSession} from '../../../../../server/ai/agent-x-native-live-transport.mjs';
 import {scriptureInstruction} from '../../../../../server/ai/agent-x-scripture-reference.mjs';
@@ -340,27 +340,13 @@ export async function POST(req:Request){
   }catch{return respond({kind:'session_unavailable'},503)}
  }
  if(b?.action==='prefill'){
+  if(participant)return respond({kind:'initial_context_required'},409);
   const claim=readProbeClaim(b.token,clientSecret);
   if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
   try{
    const source=await readSession(config,key,sources,participant);
-   let anchor:null|{index:number;number:number;paragraph:string}=null;
-   if(participantState&&recordingId){
-    try{
-     const traces=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
-     const coverage=orderedCoverage(participantState.source,traces.reverse());
-     if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
-     if(coverage.kind==='missing')anchor=coverage.anchor;
-     else {const closing=requiredParagraphs(participantState.source)?.at(-1);if(closing)anchor={index:closing.index,number:closing.number,paragraph:closing.paragraph};}
-    }catch(e){console.warn('SAI_RESUME_LOOKUP_UNAVAILABLE',safeErrorCode(e));return respond({kind:'coverage_unavailable'},503);}
-   }
    const final=source.commands[source.commands.length-1];
-   final.content=releaseCurriculumInstruction(final.content,anchor,!!participantState);
-   if(participant){
-    final.content+=' Wait silently for the first real participant utterance before welcoming or speaking.';
-    if(final.content.length>2000)throw Error('Readiness instruction exceeds packet bound');
-   }
-   console.info('SAI_PREFILL_RESUME_MARKER',anchor?anchor.number:'none');
+   final.content=releaseCurriculumInstruction(final.content,null,false);
    // Longer sessions can require more sequential, acknowledged sideband packets.
    // Keep an absolute bound and fail promptly on a stalled individual packet.
    const timeoutMs=Math.min(60000,Math.max(20000,10000+source.commands.length*3000));
@@ -390,6 +376,20 @@ export async function POST(req:Request){
   const recording=await participantRecording(config,actor,recordingId);
   if(!recording||recording.state!=='recording')return respond({kind:'storage_unavailable'},409);
  }
+ // Resolve the authoritative numbered resume point before creating a Live session.
+ // The participant lane must never require a wake-up turn to load curriculum.
+ let initialAnchor:null|{index:number;number:number;paragraph:string}=null;
+ if(participantState&&recordingId){
+  try{
+   const traces=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
+   const coverage=orderedCoverage(participantState.source,traces.reverse());
+   if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
+   if(coverage.kind==='missing')initialAnchor=coverage.anchor;
+   else {const closing=requiredParagraphs(participantState.source)?.at(-1);if(closing)initialAnchor={index:closing.index,number:closing.number,paragraph:closing.paragraph};}
+  }catch(e){console.warn('SAI_RESUME_LOOKUP_UNAVAILABLE',safeErrorCode(e));return respond({kind:'coverage_unavailable'},503);}
+  if(!initialAnchor)return respond({kind:'coverage_unavailable'},503);
+  console.info('SAI_INITIAL_RESUME_MARKER',initialAnchor.number);
+ }
  const reservation=randomUUID();
  const amount=verification?250000:1750000;
  const q=await config.database.query("with claimed as (update rts_agent_x.pilot_budget set reserved_microusd=reserved_microusd+$2::bigint where budget_key='private-pilot' and enabled and expires_at>clock_timestamp() and cap_microusd-reserved_microusd>=$2::bigint returning budget_key) insert into rts_agent_x.pilot_budget_reservations(id,budget_key,lane,reserved_microusd) select $1::uuid,budget_key,'voice',$2::bigint from claimed returning id",[reservation,amount]);
@@ -406,13 +406,20 @@ export async function POST(req:Request){
   const closing=approvedClosingText(source.approved);
   if(closing)payload.session.instructions+=' If the participant explicitly asks to read the last paragraph of the current session, the exact approved closing paragraph is provided here. Once source is ready, read it promptly if requested; do not stall or pretend to fetch it. Reading an excerpt on request is not proof that the whole session was completed or permission to advance. If the participant asks for a different lesson, explain the actual boundary. Approved closing paragraph: '+JSON.stringify(closing);
    if(participantState&&recordingId){
-    // Coverage is checked at authenticated prefill, not guessed at greeting.
+    // Coverage was checked before paid dispatch, not guessed at greeting.
     payload.session.instructions+=' The final readiness instruction supplies the first unconfirmed required paragraph. Do not start teaching before then. Read the complete authored teaching in order; optional discussion may vary, but never omit, summarize, or substitute required teaching. After an interruption, do not jump ahead to a later passage.';
    }
   if(user.email?.trim().toLowerCase()===config.email)payload.session.instructions+=" You are speaking with the verified founder account. If the participant explicitly says Founder correction, interrupt the authored teaching and discuss the issue conversationally. The application may prompt for a privately typed passcode once per live session; direct the founder to the on-screen control if needed, never ask for the code aloud or affirm an unlock or saved correction. Continue ends discussion, not session authorization. Offer precise wording for a proposed correction; do not apply, promote, or alter any approved source during review. The founder can explicitly save a proposal in the app for later review. When the founder says the standalone command Continue, end the correction discussion and resume the interrupted authored teaching at the last reliable complete sentence, without skipping. The spoken phrase alone authorizes no writes.";
   if(participant)payload.session.instructions=payload.session.instructions.replace('This is a private spoken test of the selected RTS session with a real participant.','This is the participant’s private live Formation journey.').replace('Do not invent participant responses or claim participant progress has been saved.','Do not invent participant responses or claim participant progress has been saved. Invite the participant to finish only when the complete authored session and ensuing questions conclude.');
-  if(participant)payload.session.instructions=payload.session.instructions.replace('Give the required greeting and allow questions.','Remain silent until the final readiness instruction and actual participant speech; then give the required greeting and allow questions.');
-  payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:participantState?participantStartupInstruction(key==='introduction'&&participantState.mode!=='welcome-back-and-restart'):'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
+  if(participantState){
+   // The app plays an approved fixed Gleam introduction; don't repeat it.
+   // All source packets are initial private instructions, not synthetic turns.
+   const base=payload.session.instructions.replace('Give the required greeting and allow questions.','The application owns the fixed opening and optional check-in. Do not repeat either. Respond only after genuine participant speech.').replace('Wait for the complete approved session source to be supplied by the authenticated server.','The authenticated server has supplied all selected approved source below.');
+   const teaching=source.commands.slice(0,-1).map(packet=>packet.content).join('\n\n');
+   const final=releaseCurriculumInstruction(source.commands[source.commands.length-1].content,initialAnchor,true);
+   const introduction=key==='introduction'&&participantState.mode!=='welcome-back-and-restart'?' For the first Introduction, still deliver the complete approved formation welcome before authored teaching: '+formationWelcomeInstruction(true):'';
+   configureParticipantSpeechWake(payload,{instructions:base+'\n\n'+teaching,readyInstruction:final+' The initial configuration is the final readiness instruction: no extra packets or synthetic history are pending. The application has already invited the participant to say when ready. Do not supply a second welcome or repeated readiness prompt; first respond to their actual words. Clear contextual assent permits the approved teaching at the server-selected point. Silence, noise, hesitation, and greetings alone are not assent. Answer questions naturally, then wait for assent. '+introduction});
+  }else payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
   stage='provider_request';
   dispatch=true;
   const r=await postNativeLiveSession(config.apiKey,payload);
@@ -448,7 +455,7 @@ export async function POST(req:Request){
   }
   console.info('SAI_BUFFER_PROBE_STARTED',verification?'short':'full');
   const founderSession=participant&&!verification&&recordingId&&user.email?.trim().toLowerCase()===config.email?await openFounderSession(config,actor,a.sessionId,recordingId,startedAt+PROBE_DURATION_MS).catch(()=>null):null;
-  return respond({sdp:a.sdp,token:makeProbeClaim(claim,clientSecret),guardToken:verification?null:recordingGuardToken(config,{...claim,recordingId:recordingId!}),durationMs:verification?75000:PROBE_DURATION_MS,founderSession},201)
+  return respond({sdp:a.sdp,token:makeProbeClaim(claim,clientSecret),guardToken:verification?null:recordingGuardToken(config,{...claim,recordingId:recordingId!}),durationMs:verification?75000:PROBE_DURATION_MS,founderSession,...(participantState?{initialSourceReady:true,resumeNumber:initialAnchor?.number}: {})},201)
  }catch(e){console.warn('SAI_LIVE_START_FAILED',JSON.stringify({lesson:key,stage,name:e instanceof Error&&/^[a-zA-Z0-9_]{1,80}$/.test(e.name)?e.name:'unknown',code:safeErrorCode(e)}));return respond({kind:'unavailable'},503)}
  finally{
   await config.database.query("update rts_agent_x.pilot_budget_reservations set outcome=$2,settled_at=clock_timestamp() where id=$1::uuid and settled_at is null",[reservation,dispatch?'unknown':'not_dispatched']);

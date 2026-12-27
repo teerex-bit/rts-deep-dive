@@ -57,13 +57,22 @@ test('participant startup does not ask for speech before ready and real input; f
  assert.ok(intro.includes(formation.formationWelcomeInstruction(true)));
  assert.match(returning,/Welcome back/);
 });
-test('actual UI and route connect startup gate and use only post-ready participant welcome; operator unchanged',()=>{
+test('actual participant connection prepares source and resume in the initial configuration and opens only on real speech',()=>{
  const ui=readFileSync(new URL('../../app/sai/native-live-buffer-probe/BufferProbe.tsx',import.meta.url),'utf8');
  const route=readFileSync(new URL('../../app/api/agent-x/private/native-live-buffer-probe/route.ts',import.meta.url),'utf8');
- assert.match(ui,/outputGate:startupGate/);assert.match(ui,/startupGate\?\.release\(\)/);
- assert.match(ui,/startupGate:'participant-v1'/);assert.match(ui,/Ready — say hello to SAI/);
- assert.match(route,/participantStartupInstruction\(key==='introduction'/);
- assert.match(route,/Wait silently for the first real participant utterance/);
+ assert.match(ui,/outputGate:startupGate,speechWake/);assert.doesNotMatch(ui,/startupGate\?\.release\(\)/);
+ assert.match(ui,/startupGate:'participant-v1'/);
+ assert.match(ui,/initialSourceReady=response.initialSourceReady===true/);
+ assert.match(ui,/await playOpeningClip\('greeting'\)/);
+ assert.match(ui,/openingController.greetingFinished\(\)/);
+ assert.match(ui,/playOpeningClip\('followup'\)/);
+ assert.match(ui,/},5000\)/);
+ assert.match(ui,/Unexpected provider startup speech — certification failed/);
+ assert.ok(ui.indexOf('await loadParticipantOpening(')<ui.indexOf("request('start',{sdp"));
+ assert.match(route,/configureParticipantSpeechWake\(payload/);
+ assert.match(route,/initialSourceReady:true,resumeNumber:initialAnchor\?\.number/);
+ assert.match(route,/if\(participant\)return respond\(\{kind:'initial_context_required'\}/);
+ assert.ok(route.indexOf('SAI_INITIAL_RESUME_MARKER')<route.indexOf('const r=await postNativeLiveSession'));
  assert.match(route,/Greet the participant briefly and say you are preparing/);
 });
 test('gated recording fails closed on a missing post-ready interval and no first participant speech',()=>{

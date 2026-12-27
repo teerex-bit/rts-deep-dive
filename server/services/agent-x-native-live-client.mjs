@@ -10,9 +10,10 @@ export function createNativeLiveStartupGate(){
     for(const track of stream.getAudioTracks()){tracks.add(track);if(!ready)track.enabled=false;}
   },release(){if(ready)return;ready=true;for(const track of tracks)track.enabled=true;tracks.clear();}};
 }
-export async function openNativeLive({peer,stream,audio,exchange,outputGate,onEvent=()=>{},onStage=()=>{},onMedia=()=>{},makeStream=track=>new MediaStream([track]),setTimer=setTimeout,clearTimer=clearTimeout,deadlineMs=60000}){
+export async function openNativeLive({peer,stream,audio,exchange,outputGate,speechWake=false,onEvent=()=>{},onStage=()=>{},onMedia=()=>{},makeStream=track=>new MediaStream([track]),setTimer=setTimeout,clearTimer=clearTimeout,deadlineMs=60000}){
   if(!peer||!stream||!audio||typeof exchange!=='function')throw Error('Missing browser audio transport');
-  let ended=false,ready=false,closing=false,confirmed=false,timer,drain,channel;
+  let ended=false,ready=false,closing=false,confirmed=false,timer,drain,channel,answerApplied=false,woke=false;
+  const transportReady=()=>{if(speechWake&&!ended&&!ready&&answerApplied&&channel?.readyState==='open'){ready=true;onEvent({type:'session.transport_ready'});}};
   const cleanup=()=>{
     if(ended)return;ended=true;clearTimer(timer);clearTimer(drain);
     if(!confirmed)onEvent({type:'session.unconfirmed'});
@@ -23,7 +24,7 @@ export async function openNativeLive({peer,stream,audio,exchange,outputGate,onEv
   };
   const close=()=>{
     if(ended||closing)return;closing=true;
-    if(ready&&channel?.readyState==='open'){
+    if(!speechWake&&ready&&channel?.readyState==='open'){
       try{channel.send(JSON.stringify({type:'session.close'}));drain=setTimer(cleanup,3000);return;}catch{}
     }
     cleanup();
@@ -43,18 +44,21 @@ export async function openNativeLive({peer,stream,audio,exchange,outputGate,onEv
       }).catch(()=>{if(!ended)onMedia('Playback blocked. Tap Play in the audio controls.');});
     });
     channel=peer.createDataChannel('oai-events');
+    channel.addEventListener('open',transportReady);
     channel.addEventListener('message',({data})=>{
       if(ended)return;
       let e;try{e=JSON.parse(data)}catch{return;}
-      if(e.type==='session.started')ready=true;
+      if(e.type==='session.started'&&!speechWake)ready=true;
       // Expose only status and transcripts, not echoed startup instructions.
-      if(e.type==='session.started')onEvent({type:e.type});
+      if(e.type==='session.started'&&!speechWake)onEvent({type:e.type});
+      else if(e.type==='session.resumed'&&speechWake){woke=true;onEvent({type:e.type});}
       else if(e.type==='session.closed'){confirmed=true;onEvent({type:e.type,reason:e.reason});cleanup();}
       else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta'){
         if(typeof e.delta==='string'){
           const timing=Number.isSafeInteger(e.start_ms)&&Number.isSafeInteger(e.end_ms)&&e.start_ms>=0&&e.end_ms>=e.start_ms?{startMs:e.start_ms,endMs:e.end_ms}:{};
           // Startup speech is not conversation or delivery evidence when the
           // remote audio and microphone are intentionally gated.
+          if(speechWake&&ready&&woke&&e.type==='session.input_transcript.delta'&&e.delta.trim())outputGate?.release();
           if(outputGate&&!outputGate.ready){
             if(e.delta.trim())onEvent({type:e.type==='session.output_transcript.delta'?'session.startup_output':'session.startup_input',...timing});
             return;
@@ -81,6 +85,7 @@ export async function openNativeLive({peer,stream,audio,exchange,outputGate,onEv
     if(ended||typeof answer?.sdp!=='string')throw Error('WebRTC answer unavailable');
     onStage("remote SDP answer");
     await peer.setRemoteDescription({type:'answer',sdp:answer.sdp});
+    answerApplied=true;transportReady();
     // The HTTP API started the Live session; do not send session.start.
     timer=setTimer(close,deadlineMs);
     return {close,get ready(){return ready&&!ended}};
@@ -111,3 +116,34 @@ export function nativeLiveMediaCounters(reports){
 }
 
 
+
+// One deterministic follow-up after the approved opening has completed;
+// participant speech cancels rather than being treated as assent.
+export function createParticipantOpening({now=()=>performance.now()}={}){
+ let deadline=null,heard=false,prompted=false;
+ return {greetingFinished(){if(deadline===null&&!heard)deadline=now()+5000;},
+  participantHeard(){heard=true;},
+  check(){if(heard||prompted||deadline===null||now()<deadline)return false;prompted=true;return true;}};
+}
+
+
+// These fixed, reviewed voice assets must exist and decode before opening a
+// paid participant session. No browser voice or runtime model can substitute.
+export const PARTICIPANT_OPENING_COPY=Object.freeze({
+ greeting:"Hi, I'm Sai, your AI formation guide. I'm getting things ready. Let me know when you're ready.",
+ followup:"I'm ready. Are you ready?"
+});
+export async function loadParticipantOpening({fetcher=fetch,decode}){
+ if(typeof decode!=='function')throw Error('Opening decoder unavailable');
+ const load=async name=>{
+  const response=await fetcher('/sai/startup/'+name+'.mp3',{cache:'no-store',credentials:'same-origin'});
+  if(!response.ok)throw Error('Approved SAI opening audio unavailable');
+  const data=await response.arrayBuffer();
+  if(!data.byteLength||data.byteLength>512000)throw Error('Approved SAI opening audio invalid');
+  const buffer=await decode(data);
+  if(!buffer||!Number.isFinite(buffer.duration)||buffer.duration<0.4||buffer.duration>20)throw Error('Approved SAI opening audio invalid');
+  return buffer;
+ };
+ const [greeting,followup]=await Promise.all([load('greeting'),load('followup')]);
+ return {greeting,followup};
+}
