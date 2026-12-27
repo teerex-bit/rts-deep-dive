@@ -120,3 +120,39 @@ test('numbered source packets and resume use the same global paragraph number',a
  assert.equal(numberedSessionParagraphs({...source,scriptVersion:'unknown'}),null);
 });
 
+
+
+// The provider may speak a written reference in ordinary conversational form.
+// Synthetic prose only; the protected curriculum is replayed privately.
+const oralSource=(paragraph)=>{
+ const paragraphs=[...source.paragraphs];paragraphs[required[0].index]=paragraph;
+ return {...source,paragraphs};
+};
+test('the complete meaning of a spoken Scripture range satisfies coverage and does not request a backward correction',()=>{
+ const s=oralSource('Our guide discusses Psalm 139:7–10 and then invites a thoughtful response. (Matthew 28:20.)');
+ const t=trace(['Our guide discusses Psalm 139, verses 7 to 10 and then invites a thoughtful response. Matthew chapter 28 verse 20.',full[1]]);
+ const r=orderedCoverage(s,[t]);
+ assert.equal(r.confirmed,2);assert.equal(r.gap,undefined);
+});
+test('wrong Scripture book, chapter, verse, or range cannot count as equivalent',()=>{
+ const s=oralSource('Our guide discusses Psalm 139:7–10 and then invites a thoughtful response.');
+ for(const ref of ['Psalm 138 verses 7 to 10','Psalm 139 verses 7 to 11','Psalm 139 verse 7','John 139 verses 7 to 10','Psalm 139 verses 6 to 10']){
+  const r=orderedCoverage(s,[trace(['Our guide discusses '+ref+' and then invites a thoughtful response.',full[1]])]);
+  assert.equal(r.confirmed,0);assert.equal(r.gap.laterIndex,required[1].index);
+ }
+});
+test('normal reference formatting does not conceal omitted teaching or changed negation',()=>{
+ const s=oralSource('We do not abandon responsibility. Psalm 139:7–10 supports the discussion. We still respond faithfully.');
+ for(const text of ['We abandon responsibility. Psalm 139 verses 7 to 10 supports the discussion. We still respond faithfully.','We do not abandon responsibility. Psalm 139 verses 7 to 10 supports the discussion.']){
+  assert.equal(orderedCoverage(s,[trace([text,full[1]])]).confirmed,0);
+ }
+});
+test('ordinary spoken variants preserve full teaching and exact numeric references',()=>{
+ const s=oralSource('We cannot control all of the outcome. First Corinthians 6:19–20 is the reference.');
+ const r=orderedCoverage(s,[trace(['We can not control all the outcome. 1 Corinthians chapter 6 verses 19 through 20 is the reference.',full[1]])]);
+ assert.equal(r.confirmed,2);
+});
+test('a specified verse does not certify a different verse or extra range',()=>{
+ const s=oralSource('We discussed John 5:19.');
+ for(const ref of ['John 5:18','John 5:19–20','John chapter 5 verses 19 through 20'])assert.equal(orderedCoverage(s,[trace(['We discussed '+ref+'.'])]).confirmed,0);
+});

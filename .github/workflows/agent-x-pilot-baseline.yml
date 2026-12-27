@@ -11,6 +11,7 @@ on:
       - work/sai-speech-wake-20261227
       - work/sai-check-in-lifecycle-20261227
       - work/sai-heading-continuity-20261227
+      - work/sai-spoken-coverage-20261227
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,4 +60,5 @@ jobs:
       - name: Stop local Supabase
         if: always()
         run: npx supabase stop --workdir . --no-backup
+
 

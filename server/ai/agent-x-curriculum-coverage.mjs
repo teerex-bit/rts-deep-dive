@@ -26,7 +26,20 @@ export function numberedSessionParagraphs(source){
  if(!requiredParagraphs(source))return null;
  return source.paragraphs.map((paragraph,index)=>'[Paragraph '+formationParagraphNumber(source.sessionKey,index)+'] '+paragraph);
 }
-const normalize=text=>text.normalize('NFKC').toLowerCase().replace(/[’]/g,"'").replace(/\b(can't|won't|don't|doesn't|didn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't|couldn't|wouldn't|shouldn't)\b/g,m=>({ "can't":"cannot","won't":"will not","don't":"do not","doesn't":"does not","didn't":"did not","isn't":"is not","aren't":"are not","wasn't":"was not","weren't":"were not","hasn't":"has not","haven't":"have not","hadn't":"had not","couldn't":"could not","wouldn't":"would not","shouldn't":"should not"}[m])).replace(/\b(i'm|we're|you're|they're|it's|that's|there's|he's|she's|i've|we've|you've|they've|i'll|we'll|you'll|they'll)\b/g,m=>({"i'm":"i am","we're":"we are","you're":"you are","they're":"they are","it's":"it is","that's":"that is","there's":"there is","he's":"he is","she's":"she is","i've":"i have","we've":"we have","you've":"you have","they've":"they have","i'll":"i will","we'll":"we will","you'll":"you will","they'll":"they will"}[m])).replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+// Oral references have a structured meaning distinct from printed punctuation.
+// Canonicalize only explicit Bible references, preserving every book, chapter,
+// verse, and end of range. Never strip numbers, negations, or content words.
+const bibleBooks='genesis|exodus|leviticus|numbers|deuteronomy|joshua|judges|ruth|(?:1|2|first|second)\\s+samuel|(?:1|2|first|second)\\s+kings|(?:1|2|first|second)\\s+chronicles|ezra|nehemiah|esther|job|psalms?|proverbs|ecclesiastes|song of (?:songs|solomon)|isaiah|jeremiah|lamentations|ezekiel|daniel|hosea|joel|amos|obadiah|jonah|micah|nahum|habakkuk|zephaniah|haggai|zechariah|malachi|matthew|mark|luke|(?:[123]|first|second|third)\\s+john|john|acts|romans|(?:1|2|first|second)\\s+corinthians|galatians|ephesians|philippians|colossians|(?:1|2|first|second)\\s+thessalonians|(?:1|2|first|second)\\s+timothy|titus|philemon|hebrews|james|(?:1|2|first|second)\\s+peter|jude|revelation';
+const bibleReference=new RegExp('\\b('+bibleBooks+')\\s+(?:chapter\\s+)?(\\d{1,3})(?:\\s*:\\s*|\\s*,?\\s+verses?\\s+)(\\d{1,3})(?:\\s*(?:[-–—]|\\b(?:to|through)\\b)\\s*(\\d{1,3}))?(?!\\d)','gu');
+const canonicalReference=(match,book,chapter,verse,end)=>{
+ const canonicalBook=book.replace(/^first\s+/,'1 ').replace(/^second\s+/,'2 ').replace(/^third\s+/,'3 ').replace(/^psalms$/,'psalm').replace(/^song of solomon$/,'song of songs').replace(/\s+/g,'');
+ // A distinct boundary token prevents a single verse from matching the beginning
+ // of an incorrectly expanded range. No free-form prose is treated as a reference.
+ return ' rtsrefbook'+canonicalBook+' chapter'+chapter+' verse'+verse+(end?' through'+end:'')+' endrtsref ';
+};
+const oralEquivalents=text=>text.replace(bibleReference,canonicalReference)
+ .replace(/\ball of the\b/g,'all the').replace(/\bcan not\b/g,'cannot');
+const normalize=text=>oralEquivalents(text.normalize('NFKC').toLowerCase().replace(/[’]/g,"'").replace(/\b(can't|won't|don't|doesn't|didn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't|couldn't|wouldn't|shouldn't)\b/g,m=>({ "can't":"cannot","won't":"will not","don't":"do not","doesn't":"does not","didn't":"did not","isn't":"is not","aren't":"are not","wasn't":"was not","weren't":"were not","hasn't":"has not","haven't":"have not","hadn't":"had not","couldn't":"could not","wouldn't":"would not","shouldn't":"should not"}[m])).replace(/\b(i'm|we're|you're|they're|it's|that's|there's|he's|she's|i've|we've|you've|they've|i'll|we'll|you'll|they'll)\b/g,m=>({"i'm":"i am","we're":"we are","you're":"you are","they're":"they are","it's":"it is","that's":"that is","there's":"there is","he's":"he is","she's":"she is","i've":"i have","we've":"we have","you've":"you have","they've":"they have","i'll":"i will","we'll":"we will","you'll":"you will","they'll":"they will"}[m]))).replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 export function requiredParagraphs(source){
  const spec=specs[source?.sessionKey];
  if(!spec||source.scriptVersion!==spec[0]||!Array.isArray(source.paragraphs)||source.paragraphs.length!==spec[1])return null;
@@ -111,7 +124,8 @@ function timedGuideOutput(trace){
  split();
  return blocks.map(text=>' '+normalize(text)+' ').join('\u0000');
 }
-// Traces must be oldest first. Only a complete normalized paragraph match
+// Traces must be oldest first. Only a complete paragraph match after conservative
+// normalization of context-preserving oral variants
 // advances the ordered cursor; unknown / paraphrased material stays unconfirmed.
 // Do not stitch incomplete text across recording boundaries.
 export function orderedCoverage(source,traces){
@@ -139,5 +153,6 @@ export function orderedCoverage(source,traces){
  }
  return {kind:'complete',confirmed,total:required.length};
 }
+
 
 
