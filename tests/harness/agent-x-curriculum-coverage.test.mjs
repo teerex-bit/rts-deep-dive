@@ -77,15 +77,28 @@ test('timed speech without eventual buffer acknowledgement does not count',()=>{
  const t=timedTrace([timed('output',full[0],100,1000)]);t.splice(1,1);
  assert.equal(orderedCoverage(source,[t]).confirmed,0);
 });
-test('participant microphone is gated before media connection and released after the acknowledged prefill',async()=>{
+test('participant microphone stays gated through initial source readiness and fixed greeting',async()=>{
  const {readFile}=await import('node:fs/promises');
  const client=await readFile(new URL('../../app/sai/native-live-buffer-probe/BufferProbe.tsx',import.meta.url),'utf8');
  const gate=client.indexOf('mic.current.getAudioTracks().forEach(track=>{track.enabled=false})');
  const connect=client.indexOf('const h=await openNativeLive');
- const ack=client.indexOf("const response=await request('prefill'");
- const release=client.indexOf('mic.current?.getAudioTracks().forEach(track=>{track.enabled=true})');
- assert.ok(gate>0&&gate<connect&&ack>0&&release>ack&&release<connect);
- assert.match(client,/if\(!startTime\.current\|\|\(!participant&&!heard\)\|\|prefillStarted/);
+ const prepareAudio=client.indexOf('await loadParticipantOpening(');
+ assert.ok(prepareAudio>0&&prepareAudio<gate&&gate<connect);
+ const start=client.indexOf('async function beginFixedOpening()');
+ const end=client.indexOf('function beginPrefill()',start);
+ const opening=client.slice(start,end);
+ const ack=opening.indexOf('if(!initialSourceReady');
+ const source=opening.indexOf("log('buffer'");
+ const greet=opening.indexOf("await playOpeningClip('greeting')");
+ const release=opening.indexOf('mic.current?.getAudioTracks().forEach(track=>{track.enabled=true})');
+ assert.ok(start>gate&&end>start&&ack>=0&&source>ack&&greet>source&&release>greet);
+ assert.match(client,/if\(speechWake\)void beginFixedOpening\(\);else beginPrefill\(\)/);
+ assert.match(client,/function beginPrefill\(\)\{\s*if\(speechWake\)return;/);
+ assert.match(client,/outputGate:startupGate,speechWake/);
+ // The provider must not wake on the app's own follow-up.
+ const followup=opening.slice(opening.indexOf('openingTimer.current=window.setTimeout'));
+ assert.ok(followup.indexOf('track.enabled=false')<followup.indexOf("playOpeningClip('followup')"));
+ assert.ok(followup.indexOf("playOpeningClip('followup')")<followup.indexOf('track.enabled=true'));
 });
 
 test('formation numbering continues across all seven session boundaries',async()=>{
@@ -106,3 +119,4 @@ test('numbered source packets and resume use the same global paragraph number',a
  assert.match(releaseCurriculumInstruction('Ready.',r.anchor,true),new RegExp('Resume at paragraph '+r.anchor.number+' starting'));
  assert.equal(numberedSessionParagraphs({...source,scriptVersion:'unknown'}),null);
 });
+
