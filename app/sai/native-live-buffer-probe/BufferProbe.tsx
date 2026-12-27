@@ -171,8 +171,8 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
         void request('coverage_checkpoint',{token:token.current,lastGapKey:coverageLastGapKey,observeOnly:coverageObserveOnly}).then(result=>{
          if(closed.current||closing.current||completing.current)return;
          coverageCheckedOutput=checked;
-         if(typeof result.confirmed==='number'&&result.confirmed!==coverageLastConfirmed){coverageLastConfirmed=result.confirmed;log('coverage_checkpoint',{confirmed:result.confirmed,total:result.total,nextIndex:result.nextIndex});}
-         if(result.correctionAcknowledged===true&&typeof result.gapKey==='string'){coverageLastGapKey=result.gapKey;log('coverage_checkpoint',{correctionAcknowledged:true,nextIndex:result.nextIndex});}
+         if(typeof result.confirmed==='number'&&result.confirmed!==coverageLastConfirmed){coverageLastConfirmed=result.confirmed;log('coverage_checkpoint',{confirmed:result.confirmed,total:result.total,nextNumber:result.nextNumber});}
+         if(result.correctionAcknowledged===true&&typeof result.gapKey==='string'){coverageLastGapKey=result.gapKey;log('coverage_checkpoint',{correctionAcknowledged:true,nextNumber:result.nextNumber});}
         }).catch(error=>{
          // An ambiguous dispatch is not replayed; subsequent checks observe only.
          // Explicitly pre-dispatch not_ready can be retried after backup catches up.

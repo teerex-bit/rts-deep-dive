@@ -11,12 +11,27 @@ const specs={
  'become-second':['d422bd6239e7a80af451751e3f0f9dc3a703724d4f1276841fffd3b89e0b798c',118,142,[142,143,144,145,159,163,166,169,172,175,176,180,181,182,185,190,191,192,196,200,201,202,205,206,207,208,213,215,217,227,232,234,235,236,239,242,246,249,250,251,257,258]],
  join:['e79c206668b85e206e3e911851ade253d931d6ca950c767da021a9a1a6cb5e2d',105,0,[0,1,2,10,11,12,15,18,22,23,24,25,26,27,28,30,36,40,41,42,49,53,57,65,66,67,70,77,80,83,88,89,90,92,97,100]]
 };
+// One continuous, 1-based Formation sequence over the version-pinned session
+// layout. Local indices remain only for locating source text and old records.
+export function formationParagraphNumber(sessionKey,index){
+ if(!Number.isInteger(index)||index<0)return null;
+ let offset=0;
+ for(const [key,spec] of Object.entries(specs)){
+  if(key===sessionKey)return index<spec[1]?offset+index+1:null;
+  offset+=spec[1];
+ }
+ return null;
+}
+export function numberedSessionParagraphs(source){
+ if(!requiredParagraphs(source))return null;
+ return source.paragraphs.map((paragraph,index)=>'[Paragraph '+formationParagraphNumber(source.sessionKey,index)+'] '+paragraph);
+}
 const normalize=text=>text.normalize('NFKC').toLowerCase().replace(/[’]/g,"'").replace(/\b(can't|won't|don't|doesn't|didn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't|couldn't|wouldn't|shouldn't)\b/g,m=>({ "can't":"cannot","won't":"will not","don't":"do not","doesn't":"does not","didn't":"did not","isn't":"is not","aren't":"are not","wasn't":"was not","weren't":"were not","hasn't":"has not","haven't":"have not","hadn't":"had not","couldn't":"could not","wouldn't":"would not","shouldn't":"should not"}[m])).replace(/\b(i'm|we're|you're|they're|it's|that's|there's|he's|she's|i've|we've|you've|they've|i'll|we'll|you'll|they'll)\b/g,m=>({"i'm":"i am","we're":"we are","you're":"you are","they're":"they are","it's":"it is","that's":"that is","there's":"there is","he's":"he is","she's":"she is","i've":"i have","we've":"we have","you've":"you have","they've":"they have","i'll":"i will","we'll":"we will","you'll":"you will","they'll":"they will"}[m])).replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 export function requiredParagraphs(source){
  const spec=specs[source?.sessionKey];
  if(!spec||source.scriptVersion!==spec[0]||!Array.isArray(source.paragraphs)||source.paragraphs.length!==spec[1])return null;
  const excluded=new Set(spec[3]);
- const required=source.paragraphs.flatMap((paragraph,index)=>excluded.has(index+spec[2])?[]:[{index,paragraph,id:source.scriptVersion+':'+source.sessionKey+':'+index}]);
+ const required=source.paragraphs.flatMap((paragraph,index)=>excluded.has(index+spec[2])?[]:[{index,number:formationParagraphNumber(source.sessionKey,index),paragraph,id:source.scriptVersion+':formation:'+formationParagraphNumber(source.sessionKey,index)}]);
  if(!required.length||required.some(p=>typeof p.paragraph!=='string'||!p.paragraph.trim()||p.paragraph.trim().startsWith('[')))return null;
  return required;
 }
@@ -107,7 +122,7 @@ export function orderedCoverage(source,traces){
    // Missing evidence or free discussion alone is not a demonstrated jump.
    const current=streams.length-1;
    const later=current>=recording?required.slice(confirmed+1).find(next=>streams[current].includes(' '+normalize(next.paragraph)+' ',current===recording?offset:0)):undefined;
-   return {kind:'missing',confirmed,total:required.length,anchor:{index:p.index,paragraph:p.paragraph},id:p.id,...(later?{gap:{laterIndex:later.index}}:{})};
+   return {kind:'missing',confirmed,total:required.length,anchor:{index:p.index,number:p.number,paragraph:p.paragraph},id:p.id,...(later?{gap:{laterIndex:later.index,laterNumber:later.number}}:{})};
   }
   confirmed++;
  }

@@ -9,7 +9,7 @@ import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-app
 import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
 import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
 import {releaseCurriculumInstruction} from '../../../../../server/ai/agent-x-native-resume.mjs';
-import {orderedCoverage,requiredParagraphs} from '../../../../../server/ai/agent-x-curriculum-coverage.mjs';
+import {orderedCoverage,requiredParagraphs,numberedSessionParagraphs} from '../../../../../server/ai/agent-x-curriculum-coverage.mjs';
 import {formationPrefill,formationRecoveryInstruction,formationWelcomeInstruction} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
 import {privatePracticeSkips} from '../../../../../server/services/agent-x-practice-skips';
 import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
@@ -42,7 +42,10 @@ async function readSession(config:PrivatePilotConfig,key:AgentXSessionKey,raw?:s
  const source=resolveApprovedAgentXSession(key,sources);
  const first=key==='awaken'?blocks(source.paragraphs)[0][0]:source.paragraphs.find(p=>p.trim());
  if(!first)throw Error('Approved Awaken unavailable');
- const commands=key==='awaken'?awakenPrefill(source.paragraphs):formationPrefill(key,source.paragraphs,source.practiceAfter);
+ const numbered=participant?numberedSessionParagraphs(source):null;
+ const teaching=numbered??source.paragraphs;
+ const commands=key==='awaken'?awakenPrefill(teaching):formationPrefill(key,teaching,source.practiceAfter);
+ if(numbered)for(const packet of commands.slice(0,-1))packet.content='Paragraph numbers are silent position markers. '+packet.content;
  if(key==='awaken')commands[commands.length-1].content+=' Before a reflection, gently introduce it and give the participant room to answer.';
  if(participant){
   commands[commands.length-1].content=commands[commands.length-1].content.replace('This private walkthrough is a review, not completion of formation.','The application evaluates session completion only after the participant confirms.');
@@ -279,25 +282,25 @@ export async function POST(req:Request){
      const previous=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
      const coverage=orderedCoverage(participantState.source,[...previous.reverse(),record.live_trace]);
      if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
-     if(coverage.kind==='complete')return respond({kind:'coverage_checkpoint',confirmed:coverage.confirmed,total:coverage.total,nextIndex:null});
-     const gapKey=coverage.gap?coverage.id+':'+coverage.gap.laterIndex:null;
+     if(coverage.kind==='complete')return respond({kind:'coverage_checkpoint',confirmed:coverage.confirmed,total:coverage.total,nextIndex:null,nextNumber:null});
+     const gapKey=coverage.gap?coverage.id+':'+coverage.gap.laterNumber:null;
      // Mere partial/paraphrased text is not evidence of a live jump. Never
      // force speech or interrupt a participant; the append updates guidance.
      if(gapKey&&gapKey!==b.lastGapKey&&b.observeOnly!==true){
       if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
       try{
-       await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:'The application found a later authored paragraph before confirming required paragraph '+coverage.anchor.index+'. Finish any participant discussion naturally; never interrupt them or force speech. When teaching resumes, return to the exact approved paragraph beginning '+JSON.stringify(coverage.anchor.paragraph.trim().slice(0,130))+'; speak required paragraphs in order from there. Never skip the unconfirmed paragraph or claim completion. Do not read internal indices aloud.'}],timeoutMs:10000,maxCommands:1,stallMs:8000});
-       return respond({kind:'coverage_checkpoint',confirmed:coverage.confirmed,total:coverage.total,nextIndex:coverage.anchor.index,gapKey,correctionAcknowledged:true});
+       await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:'The application found a later authored paragraph before confirming required paragraph '+coverage.anchor.number+'. Finish any participant discussion naturally; never interrupt them or force speech. When teaching resumes, return to the exact approved paragraph beginning '+JSON.stringify(coverage.anchor.paragraph.trim().slice(0,130))+'; speak required paragraphs in order from there. Never skip the unconfirmed paragraph or claim completion. Do not read internal indices aloud.'}],timeoutMs:10000,maxCommands:1,stallMs:8000});
+       return respond({kind:'coverage_checkpoint',confirmed:coverage.confirmed,total:coverage.total,nextIndex:coverage.anchor.index,nextNumber:coverage.anchor.number,gapKey,correctionAcknowledged:true});
       }catch{return respond({kind:'coverage_recovery_unconfirmed'},503);}
      }
-     return respond({kind:'coverage_checkpoint',confirmed:coverage.confirmed,total:coverage.total,nextIndex:coverage.anchor.index,gapKey});
+     return respond({kind:'coverage_checkpoint',confirmed:coverage.confirmed,total:coverage.total,nextIndex:coverage.anchor.index,nextNumber:coverage.anchor.number,gapKey});
     }
     let instruction=b.action==='recover_response'?RECOVERY_INSTRUCTION:CHECK_IN_INSTRUCTION;
     if(b.action==='recover_response'){
      const previous=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
      const coverage=orderedCoverage(participantState.source,[...previous.reverse(),record.live_trace]);
      if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
-     if(coverage.kind==='missing')instruction+=' When resuming teaching, the first unconfirmed approved paragraph begins '+JSON.stringify(coverage.anchor.paragraph.trim().slice(0,130))+'. Return to its beginning; do not jump ahead.';
+     if(coverage.kind==='missing')instruction+=' When resuming teaching, the first unconfirmed approved paragraph '+coverage.anchor.number+' begins '+JSON.stringify(coverage.anchor.paragraph.trim().slice(0,130))+'. Return to its beginning; do not jump ahead.';
     }
     try{await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:instruction}],timeoutMs:10000,maxCommands:1,stallMs:8000});return respond({kind:'acknowledged'});}catch{return respond({kind:b.action==='recover_response'?'recovery_unconfirmed':'check_in_unconfirmed'},503);}
    }
@@ -341,19 +344,19 @@ export async function POST(req:Request){
   if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
   try{
    const source=await readSession(config,key,sources,participant);
-   let anchor:null|{index:number;paragraph:string}=null;
+   let anchor:null|{index:number;number:number;paragraph:string}=null;
    if(participantState&&recordingId){
     try{
      const traces=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
      const coverage=orderedCoverage(participantState.source,traces.reverse());
      if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
      if(coverage.kind==='missing')anchor=coverage.anchor;
-     else {const closing=requiredParagraphs(participantState.source)?.at(-1);if(closing)anchor={index:closing.index,paragraph:closing.paragraph};}
+     else {const closing=requiredParagraphs(participantState.source)?.at(-1);if(closing)anchor={index:closing.index,number:closing.number,paragraph:closing.paragraph};}
     }catch(e){console.warn('SAI_RESUME_LOOKUP_UNAVAILABLE',safeErrorCode(e));return respond({kind:'coverage_unavailable'},503);}
    }
    const final=source.commands[source.commands.length-1];
    final.content=releaseCurriculumInstruction(final.content,anchor,!!participantState);
-   console.info('SAI_PREFILL_RESUME_MARKER',anchor?anchor.index:'none');
+   console.info('SAI_PREFILL_RESUME_MARKER',anchor?anchor.number:'none');
    // Longer sessions can require more sequential, acknowledged sideband packets.
    // Keep an absolute bound and fail promptly on a stalled individual packet.
    const timeoutMs=Math.min(60000,Math.max(20000,10000+source.commands.length*3000));

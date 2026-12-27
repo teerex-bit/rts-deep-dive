@@ -87,3 +87,22 @@ test('participant microphone is gated before media connection and released after
  assert.ok(gate>0&&gate<connect&&ack>0&&release>ack&&release<connect);
  assert.match(client,/if\(!startTime\.current\|\|\(!participant&&!heard\)\|\|prefillStarted/);
 });
+
+test('formation numbering continues across all seven session boundaries',async()=>{
+ const {formationParagraphNumber}=await import('../../server/ai/agent-x-curriculum-coverage.mjs');
+ const sessions=[['introduction',36],['awaken',70],['see-yourself',116],['see-god',81],['become-first',142],['become-second',118],['join',105]];
+ let expected=1;
+ for(const [key,length] of sessions){for(let index=0;index<length;index++)assert.equal(formationParagraphNumber(key,index),expected++);}
+ assert.equal(expected,669);assert.equal(formationParagraphNumber('become-first',13),317);
+ assert.equal(formationParagraphNumber('become-first',142),null);
+ assert.equal(formationParagraphNumber('unknown',0),null);
+});
+test('numbered source packets and resume use the same global paragraph number',async()=>{
+ const {numberedSessionParagraphs}=await import('../../server/ai/agent-x-curriculum-coverage.mjs');
+ const {releaseCurriculumInstruction}=await import('../../server/ai/agent-x-native-resume.mjs');
+ const r=orderedCoverage(source,[trace(full.slice(0,1))]);
+ assert.equal(r.anchor.number,223+r.anchor.index);
+ assert.ok(numberedSessionParagraphs(source)[r.anchor.index].startsWith('[Paragraph '+r.anchor.number+'] '));
+ assert.match(releaseCurriculumInstruction('Ready.',r.anchor,true),new RegExp('Resume at paragraph '+r.anchor.number+' starting'));
+ assert.equal(numberedSessionParagraphs({...source,scriptVersion:'unknown'}),null);
+});
