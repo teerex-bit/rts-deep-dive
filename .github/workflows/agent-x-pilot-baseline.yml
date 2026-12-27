@@ -4,6 +4,7 @@ on:
     branches:
       - work/agent-x-app-pilot-20261221
       - work/sai-native-live-webrtc-20261224
+      - work/sai-scripture-context-followup-20261226
   workflow_dispatch:
 permissions:
   contents: read
