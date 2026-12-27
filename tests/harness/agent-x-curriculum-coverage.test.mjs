@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {orderedCoverage,requiredParagraphs} from '../../server/ai/agent-x-curriculum-coverage.mjs';
+const source={sessionKey:'see-god',scriptVersion:'5b6e543b9085dd5a7f48c93ae3ab37c86582a9826905bf79cf241512c95aecb7',paragraphs:Array.from({length:81},(_,i)=>'Synthetic teaching paragraph number '+i+' must be delivered fully.')};
+const required=requiredParagraphs(source);
+const trace=(parts,{lesson='see-god',ready=true}={})=>[{kind:'walkthrough_session',detail:{lesson,voice:'gleam'}},...(ready?[{kind:'buffer',detail:{kind:'complete session preloaded',lesson,acknowledged:1}}]:[]),...parts.map(p=>typeof p==='string'?{kind:'session.output_transcript.delta',detail:p+' '}:p)];
+const full=required.map(p=>p.paragraph);
+test('complete ordered teaching across recordings is accepted without optional prompts',()=>{assert.equal(orderedCoverage(source,[trace(full.slice(0,10)),trace(full.slice(10))]).kind,'complete')});
+test('closing and later paragraphs cannot cover a missing block',()=>{const skipped=required.findIndex(p=>p.index===18);const r=orderedCoverage(source,[trace(full.slice(0,skipped)),trace(full.slice(skipped+1))]);assert.equal(r.kind,'missing');assert.equal(r.anchor.index,18)});
+test('opening fragment and stale high-water pointer cannot advance',()=>{const r=orderedCoverage(source,[trace([full[0].slice(0,-8),{kind:'curriculum_cursor',detail:{index:78}},...full.slice(1)])]);assert.equal(r.anchor.index,required[0].index)});
+test('participant transcript is not teaching',()=>{assert.equal(orderedCoverage(source,[trace([{kind:'session.input_transcript.delta',detail:full.join(' ')}])]).confirmed,0)});
+test('pre-readiness and wrong lesson do not count',()=>{assert.equal(orderedCoverage(source,[trace(full,{ready:false}),trace(full,{lesson:'join'})]).confirmed,0)});
+test('replaying first missing paragraph and subsequent teaching repairs skip',()=>{const a=full.slice(0,5);assert.equal(orderedCoverage(source,[trace(a),trace(full.slice(6)),trace(full.slice(5))]).kind,'complete')});
+test('interruption midparagraph does not stitch different recordings',()=>{const p=full[0];assert.equal(orderedCoverage(source,[trace([p.slice(0,20)]),trace([p.slice(20),...full.slice(1)])]).confirmed,0)});
+test('unknown source revision is not accepted',()=>{assert.equal(orderedCoverage({...source,scriptVersion:'new'},[trace(full)]).kind,'unavailable')});
+test('punctuation and contractions normalize without stripping negation',()=>{const p=[...source.paragraphs];p[required[0].index]="We don't abandon responsibility.";const changed={...source,paragraphs:p};assert.equal(orderedCoverage(changed,[trace(['We do not abandon responsibility.'])]).confirmed,1);assert.equal(orderedCoverage(changed,[trace(['We abandon responsibility.'])]).confirmed,0)});
+
+test('a partial or paraphrased paragraph alone is unconfirmed, not a proven jump',()=>{const r=orderedCoverage(source,[trace([full[0].slice(0,18)])]);assert.equal(r.kind,'missing');assert.equal(r.gap,undefined)});
+test('a later complete paragraph in the current recording detects a live gap without advancing',()=>{const r=orderedCoverage(source,[trace(full.slice(0,3)),trace(full.slice(5,7))]);assert.equal(r.anchor.index,required[3].index);assert.equal(r.gap.laterIndex,required[5].index);assert.equal(r.confirmed,3)});
+test('no continuous paragraph may be certified by mixing the two sides of participant interruption',()=>{const p=full[0];const split=p.indexOf(' must');const r=orderedCoverage(source,[trace([p.slice(0,split),{kind:'session.input_transcript.delta',detail:'Please stop'},p.slice(split)])]);assert.equal(r.confirmed,0)});
+test('past recording gap alone does not trigger a new live correction',()=>{const r=orderedCoverage(source,[trace(full.slice(2,4)),trace(['A discussion without authored teaching'])]);assert.equal(r.confirmed,0);assert.equal(r.gap,undefined)});
+test('repairing the first missing paragraph and continuing in sequence clears the gap',()=>{const r=orderedCoverage(source,[trace(full.slice(0,3)),trace(full.slice(5,7)),trace(full.slice(3))]);assert.equal(r.kind,'complete')});

@@ -80,7 +80,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  useEffect(()=>{mounted.current=true;void restore();const unload=()=>endFounder();window.addEventListener('pagehide',unload);const checkpoint=()=>{if(rec.current?.state==='recording')try{rec.current.requestData()}catch{}};window.addEventListener('pagehide',checkpoint);document.addEventListener('visibilitychange',checkpoint);return()=>{window.removeEventListener('pagehide',checkpoint);document.removeEventListener('visibilitychange',checkpoint);mounted.current=false;window.removeEventListener('pagehide',unload);endFounder();if(inputTimer.current!==null)window.clearTimeout(inputTimer.current);stopTimer();handle.current?.close();if(rec.current?.state==='recording')rec.current.stop();mic.current?.getTracks().forEach(t=>t.stop());void ctx.current?.close().catch(()=>{});}},[]);
  async function completeParticipant(){
   if(!participant||!prefilled||closed.current||closing.current||completing.current||!backup.current||rec.current?.state!=='recording')return;
-  completing.current=true;setCompletionPending(true);setCompletionNotice('Checking the session’s closing passage…');
+  completing.current=true;setCompletionPending(true);setCompletionNotice('Checking required teaching and the closing passage…');
   try{
    const recorder=rec.current;
    await new Promise<void>((resolve,reject)=>{const timeout=window.setTimeout(()=>{recorder.removeEventListener('dataavailable',done);reject(Error('Recording checkpoint not ready'))},5000);function done(){window.clearTimeout(timeout);resolve()}recorder.addEventListener('dataavailable',done,{once:true});recorder.requestData()});
@@ -92,7 +92,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
    await stopped.current;await backup.current.settled();
    setCompletionNotice('Session saved. Continuing your formation journey…');
    window.location.replace('/sai/formation');
-  }catch(e){const kind=(e as {kind?:string})?.kind;setCompletionNotice(kind==='not_ready'?'SAI has not reached the approved closing passage yet. Continue your conversation, then finish when you are ready.':'Completion could not be confirmed. Your saved position has not been assumed; return to your journey to check it.');}
+  }catch(e){const kind=(e as {kind?:string})?.kind;setCompletionNotice(kind==='coverage_incomplete'?'Some required teaching has not been confirmed. Ask SAI to continue from the missing passage, or pause and return later.':kind==='coverage_recovery_unconfirmed'?'Some teaching is unconfirmed. Pause and return to resume from the first unconfirmed passage.':kind==='coverage_unavailable'?'Teaching coverage could not be checked. Your progress is preserved; please return later.':kind==='not_ready'?'SAI has not reached the approved closing passage yet. Continue your conversation, then finish when you are ready.':'Completion could not be confirmed. Your saved position has not been assumed; return to your journey to check it.');}
   finally{completing.current=false;setCompletionPending(false)}
  }
  async function start(automated=false){
@@ -100,6 +100,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
   responseDeadline.current.reset();setResponseDelayed(false);setRecoveryPending(false);setBusy(true);setStatus(automated?'Preparing silent verification':'Requesting microphone');setLogs([]);setElapsed(0);setRecording('');setTranscript('');setReady(false);setPrefilled(false);setCompletionNotice('');setGuideText('');setGuidePage('');endFounder();setReview(false);
   parts.current=[];entries.current=[];backup.current=null;remote.current=false;closed.current=false;closing.current=false;startTime.current=0;token.current='';guardToken.current='';
   let sent=0,lastHeartbeat=0,opening=true,heard=false,prefillStarted=false,sourceReady=false,earlyUnconfirmed=false;const cadence=createTeachingCadence(),historyRelease=createHistoryRelease();
+   let coverageBusy=false,coverageLastOutput=0,coverageCheckedOutput=0,coverageLastInput=0,coverageLastCheck=0,coverageLastGapKey:string|null=null,coverageLastConfirmed=-1,coverageObserveOnly=false;
   const scripture=createScriptureObserver({active:()=>participant&&sourceReady&&!automated&&!closed.current&&!closing.current&&!completing.current&&!reviewOpen.current,send:fields=>{
    // The recording backup uploads readiness asynchronously. Retry only an
    // explicit server not_ready (no instruction dispatched); never retry an
@@ -161,6 +162,21 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
         if(participant&&!automated&&!completing.current&&!reviewOpen.current&&seconds%4===0&&historyRelease.take()){
          void request('history_context',{token:token.current}).then(result=>{historyRelease.settle('acknowledged');if(!closed.current&&!closing.current)log('history_context',{providerAcknowledged:true,count:result.count});}).catch(error=>{const kind=error?.kind==='not_ready'?'not_ready':'unconfirmed';historyRelease.settle(kind);if(kind!=='not_ready'&&!closed.current&&!closing.current)log('history_context','Historical context unavailable; do not infer prior discovery');});
         }
+       // Ordinary recording chunks carry transcript evidence, not client
+       // assertions of completion. Bound requests and wait after participant speech.
+       if(participant&&sourceReady&&!automated&&!completing.current&&!reviewOpen.current&&!coverageBusy&&coverageLastOutput>coverageCheckedOutput&&seconds-coverageLastCheck>=12&&performance.now()-coverageLastInput>=4000&&coverageLastOutput>coverageLastInput){
+        coverageBusy=true;coverageLastCheck=seconds;const checked=coverageLastOutput;
+        void request('coverage_checkpoint',{token:token.current,lastGapKey:coverageLastGapKey,observeOnly:coverageObserveOnly}).then(result=>{
+         if(closed.current||closing.current||completing.current)return;
+         coverageCheckedOutput=checked;
+         if(typeof result.confirmed==='number'&&result.confirmed!==coverageLastConfirmed){coverageLastConfirmed=result.confirmed;log('coverage_checkpoint',{confirmed:result.confirmed,total:result.total,nextIndex:result.nextIndex});}
+         if(result.correctionAcknowledged===true&&typeof result.gapKey==='string'){coverageLastGapKey=result.gapKey;log('coverage_checkpoint',{correctionAcknowledged:true,nextIndex:result.nextIndex});}
+        }).catch(error=>{
+         // An ambiguous dispatch is not replayed; subsequent checks observe only.
+         // Explicitly pre-dispatch not_ready can be retried after backup catches up.
+         if(error?.kind!=='not_ready'){coverageObserveOnly=true;if(!closed.current&&!closing.current)log('coverage_checkpoint','Correction or coverage not confirmed; no automatic redispatch');}
+        }).finally(()=>{coverageBusy=false;});
+       }
        if(participant&&sourceReady&&!automated&&!completing.current&&!reviewOpen.current&&responseDeadline.current.check(performance.now())){setResponseDelayed(true);log('response_deadline','Unanswered participant turn exceeded ten seconds');}
        if(seconds>=MAX_SECONDS){log('checkpoint','30-minute protective limit reached; closing');end();return}
        if(guardToken.current&&seconds-lastHeartbeat>=30){lastHeartbeat=seconds;void request('guard',{token:guardToken.current}).catch(()=>log('guard','Independent heartbeat not acknowledged; recording heartbeat remains available'));}
@@ -171,6 +187,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
       },1000);
      }else if(e.type==='session.input_transcript.delta'||e.type==='session.output_transcript.delta'){
       entries.current.push({seconds:at(),kind:e.type,detail:e.delta});
+      if(e.delta.trim()){if(e.type==='session.input_transcript.delta')coverageLastInput=performance.now();else coverageLastOutput=performance.now();}
       if(participant&&sourceReady&&!automated&&!closed.current&&!closing.current&&!completing.current&&!reviewOpen.current){if(e.type==='session.input_transcript.delta'){if(e.delta.trim()){responseDeadline.current.input(e.delta,performance.now());setResponseDelayed(false);}}else if(responseDeadline.current.output(e.delta)){setResponseDelayed(false);}}else responseDeadline.current.reset();
       if(reviewOpen.current)cadence.observe('input','Founder discussion',performance.now());
       if(participant&&sourceReady&&!automated&&!closed.current&&!closing.current&&!completing.current&&!reviewOpen.current&&cadence.observe(e.type==='session.output_transcript.delta'?'output':'input',e.delta,performance.now())){log('check_in','Teaching interval reached; requesting natural check-in');void request('check_in',{token:token.current}).then(()=>log('check_in','Provider acknowledged pacing instruction')).catch(()=>log('check_in','Pacing instruction unconfirmed; guide retains ordinary check-in instruction'));}
@@ -211,6 +228,7 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  </section>;
  return <section><p aria-live="polite">{backupStatus}</p><button onClick={()=>void verifyBackup()} disabled={busy}>Verify automatic backup (no microphone or AI)</button>{' '}<button onClick={()=>void restore(true)} disabled={busy}>Recover last recording</button>{recovered&&<p><a href={recovered.audio} download="SAI-recovered-last.webm">Recovered audio</a>{' · '}<a href={recovered.transcript} download="SAI-recovered-last.json">Recovered transcript</a></p>}<p role="status">{status} · {Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</p>{operator&&<button onClick={()=>void verifyServer()} disabled={busy||!!recording||!!transcript}>Verify Awaken source and Gleam (server)</button>}{' '}<button onClick={()=>void start(true)} disabled={busy||!!recording||!!transcript}>Verify connection (no microphone)</button>{' '}<button onClick={()=>void start()} disabled={busy||!!recording||!!transcript}>Start {label} live test and recording</button>{' '}<button onClick={end} disabled={!ready}>End test</button><audio ref={audio} autoPlay controls/><p>Wait until Ready appears; SAI will invite you to begin {label}. You may interrupt naturally. Audio and transcript checkpoints save automatically during this test. Use End test for final confirmation; downloads are also available. The 30-minute protective limit remains for this private test.</p><ul>{logs.map((l,i)=><li key={i}>{l}</li>)}</ul>{recording&&<p><a href={recording} download={'SAI-full-'+lesson+'.webm'}>Save test audio</a></p>}{transcript&&<p><a href={transcript} download={'SAI-full-'+lesson+'.json'}>Save transcript and checkpoints</a></p>}</section>
 }
+
 
 
 
