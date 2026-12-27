@@ -156,3 +156,26 @@ test('an actual translation availability question still uses the exact licensing
  const r=scriptureInstruction(query('Why is only the King James Version available?','','',null));
  assert.equal(r.kind,'unsupported_translation');assert.ok(r.command.content.includes('<say>'+TRANSLATION_NOTICE+'</say>'));
 });
+
+test('a bare operational or conversational question does not trigger unrelated Scripture discovery',()=>{
+ const approved='John 14:5-14 illustrates that Jesus is the way and that we learn to trust him.';
+ const guide='We were considering John 14:5-14 and the example of Thomas. The guide has just paused.';
+ for(const input of ['What happened','What happened?','What happened just now?','Tell me more','Explain that']){
+  assert.equal(resolveScriptureRequest(input,guide).kind,'formation',input);
+  assert.equal(scriptureInstruction(query(input,guide,'',null),approved),null,input);
+  assert.equal(lookupStory(input,guide,approved),null,input);
+  const delegated=scriptureInstruction(query(input,guide),approved);
+  assert.equal(delegated.kind,'formation',input);
+  assert.equal(delegated.reference,null);assert.equal(delegated.commands.length,1);
+  assert.match(delegated.command.content,/If the meaning is unclear, ask what they mean/);
+ }
+ const h=harness();h.event('session.output_transcript.delta',guide);
+ h.event('session.input_transcript.delta',' What h');h.event('session.input_transcript.delta','appened');h.tick();
+ assert.equal(h.sent.length,0);
+ // The same indirect wording with a Bible-story cue or specific person must
+ // still resolve from the approved source, not require a verse citation.
+ const h2=harness();h2.event('session.output_transcript.delta','Hagar fled from Sarai.');
+ h2.event('session.input_transcript.delta','What happened to her in that story?');h2.tick();
+ assert.equal(h2.sent.length,1);
+ assert.equal(scriptureInstruction(h2.sent[0],'The account of Hagar who felt rejected and was seen by God.').reference,'Genesis 16:1-16');
+});

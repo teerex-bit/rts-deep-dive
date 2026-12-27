@@ -99,6 +99,8 @@ function rangeLabel(book,rows){
 // This is conservative reference discovery, not a general question engine.
 export function lookupStory(input,guide,approved,translation='BSB'){
  if(typeof approved!=='string'||!approved.trim()||!Object.hasOwn(names,translation))return null;
+ // Discovery must obey the same intent decision even when used directly.
+ if(resolveScriptureRequest(input,guide).kind!=='context')return null;
  const q=terms(input),g=terms(guide.slice(-1400)),a=terms(approved);
  const index=headings(),weight=w=>Math.max(0,Math.log(3017/(1+(index.counts.get(w)||0))));
  const relation=/\b(?:lesson|formation|curriculum|what (?:we|you) (?:are|were) (?:discussing|reading|learning)|how (?:does|is|did) (?:that|this|it) (?:relate|connect|apply))\b/i.test(input);
@@ -211,7 +213,7 @@ export function scriptureInstruction(body,approved=''){
  }else if(parsed.kind==='outside'){
   content="This is significantly outside the RTS Formation curriculum. Say exactly: <say>"+OUTSIDE_SCOPE_NOTICE+"</say> Then gently offer to return to the lesson; do not mention Bible translations or supply general knowledge.";
  }else{
-  content="No separate reference is needed. If this is a relevant curriculum question, answer only from the already approved RTS teaching. If significantly outside it, say exactly: <say>"+OUTSIDE_SCOPE_NOTICE+"</say> Gently return to the lesson. Do not use general knowledge, other external sources or independent theology."+returnToPassage;
+  content="No separate reference is needed. If the meaning is unclear, ask what they mean; do not assume a Bible story or claim to know what happened to the connection. If this is a relevant curriculum question, answer only from the already approved RTS teaching. If significantly outside it, say exactly: <say>"+OUTSIDE_SCOPE_NOTICE+"</say> Gently return to the lesson. Do not use general knowledge, other external sources or independent theology."+returnToPassage;
  }
  const command=instruction(content,id);commands.push(command);
  return {reference,translation,kind,command,commands};
