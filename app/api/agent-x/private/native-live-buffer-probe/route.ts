@@ -21,6 +21,7 @@ import {agentXSessions,type AgentXSessionKey} from '../../../../../domain/agent-
 import {walkthroughEmailAllowed} from '../../../../../server/services/agent-x-walkthrough-auth';
 import {nativeLiveConfig,nativeLiveAnswer,nativeLiveOffer} from '../../../../../server/services/agent-x-native-live.mjs';
 import {nativeLiveSidebandTransport} from '../../../../../server/ai/agent-x-native-live-sideband.mjs';
+import {nativeLiveSourceTransport,postNativeLiveSession} from '../../../../../server/ai/agent-x-native-live-transport.mjs';
 import {scriptureInstruction} from '../../../../../server/ai/agent-x-scripture-reference.mjs';
 import {SCRIPTURE_SCOPE_INSTRUCTION} from '../../../../../server/services/agent-x-scripture-request.mjs';
 import {RECOVERY_INSTRUCTION} from '../../../../../server/services/agent-x-response-deadline.mjs';
@@ -134,7 +135,7 @@ async function verifySourceVoice(config:PrivatePilotConfig,source:Awaited<Return
  const norm=(s:string)=>s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
  const sample=norm(sentence);
  return await new Promise<{ok:boolean;acknowledged:number;audioBytes:number;closed:boolean;phase:string;seconds:number|null}>(resolve=>{
-  const socket=new WebSocket('wss://api.openai.com/v1/live/sessions',{headers:{Authorization:'Bearer '+config.apiKey},handshakeTimeout:10000,maxPayload:1024*1024,perMessageDeflate:false});
+  const socket=nativeLiveSourceTransport(config.apiKey,WebSocket);
   let started=false,finished=false,closing=false,failed=false,greeting=false,phase='connect',index=0,pending='',spoken='',rawSpoken='',audioBytes=0,verificationSent=false,verificationAck=false,drain:ReturnType<typeof setTimeout>|undefined,silenceTimer:ReturnType<typeof setInterval>|undefined;
   const finish=(closed:boolean,seconds:number|null=null)=>{
    if(finished)return;finished=true;clearTimeout(deadline);clearTimeout(drain);clearInterval(silenceTimer);try{socket.terminate()}catch{}
@@ -372,7 +373,7 @@ export async function POST(req:Request){
   payload.session.input=[{type:'message',role:'developer',content:[{type:'input_text',text:participantState?formationWelcomeInstruction(key==='introduction'&&participantState.mode!=='welcome-back-and-restart'):'Greet the participant briefly and say you are preparing the selected session, then listen. Do not start teaching before the protected source is ready.'}]}];
   stage='provider_request';
   dispatch=true;
-  const r=await fetch('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
+  const r=await postNativeLiveSession(config.apiKey,payload);
   const safeField=(value:unknown)=>typeof value==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(value)?value:'unknown';
   const requestId=safeField(r.headers.get('x-request-id'));
   if(r.status!==201){

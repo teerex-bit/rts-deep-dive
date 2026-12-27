@@ -1,6 +1,7 @@
 // Candidate: native SAI over GPT-Live WebRTC. Never import this module into a browser.
 // This is only the initial brief operator proof; it does not move checkpoints,
 // return Vault snapshots, or permit participant history writes.
+import {postNativeLiveSession} from '../ai/agent-x-native-live-transport.mjs';
 export const NATIVE_LIVE_MODEL = 'gpt-live-1.1';
 export const NATIVE_LIVE_DEFAULT_VOICE = 'vesper';
 export const NATIVE_LIVE_MAX_SDP = 65536;
@@ -56,10 +57,7 @@ export async function createNativeLiveSession(config,{apiKey,request=fetch,autho
   try {
     if (!await authorize()) throw Error('Native Live authorization expired');
     dispatch=true;
-    const response=await request('https://api.openai.com/v1/live/sessions',{
-      method:'POST',headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json'},
-      body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)
-    });
+    const response=await postNativeLiveSession(apiKey,payload,request);
     if (response.status!==201) throw Error('Native Live session rejected');
     const answer=nativeLiveAnswer(await response.json());
     // A trusted, independently enforced lifetime bound is mandatory BEFORE

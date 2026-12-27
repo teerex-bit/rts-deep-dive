@@ -83,3 +83,19 @@ test('remote streamless audio track is attached and explicitly played',async()=>
  await openNativeLive({peer,stream,audio,exchange:async()=>({sdp:offer}),makeStream:t=>({track:t}),onMedia:s=>media.push(s),setTimer:()=>1,clearTimer:()=>{}});
  events.track({track,streams:[]});await new Promise(r=>setImmediate(r));assert.deepEqual(audio.srcObject,{track});assert.equal(played,1);assert.deepEqual(media,['Remote audio track received','Remote audio playback started']);
 });
+
+import {postNativeLiveSession,nativeLiveSourceTransport} from '../../server/ai/agent-x-native-live-transport.mjs';
+test('server AI transport preserves exact provider POST and source verification socket options',async()=>{
+ const secret='FAKE_TEST_KEY',payload={session:{model:NATIVE_LIVE_MODEL,store:false},transport:{type:'webrtc',sdp:offer}};
+ const fakeResponse={status:201};
+ assert.equal(await postNativeLiveSession(secret,payload,async(url,init)=>{
+  assert.equal(url,'https://api.openai.com/v1/live/sessions');assert.equal(init.method,'POST');
+  assert.deepEqual(init.headers,{Authorization:'Bearer '+secret,'Content-Type':'application/json'});
+  assert.deepEqual(JSON.parse(init.body),payload);assert.equal(init.signal.aborted,false);
+  return fakeResponse;
+ }),fakeResponse);
+ class FakeSocket{constructor(url,options){this.url=url;this.options=options;}}
+ const socket=nativeLiveSourceTransport(secret,FakeSocket);
+ assert.equal(socket.url,'wss://api.openai.com/v1/live/sessions');
+ assert.deepEqual(socket.options,{headers:{Authorization:'Bearer '+secret},handshakeTimeout:10000,maxPayload:1024*1024,perMessageDeflate:false});
+});
