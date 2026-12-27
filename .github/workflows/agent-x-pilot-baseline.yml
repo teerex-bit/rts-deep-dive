@@ -9,6 +9,7 @@ on:
       - work/sai-scripture-ambiguous-context-20261226
       - work/sai-startup-gate-20261227
       - work/sai-speech-wake-20261227
+      - work/sai-check-in-lifecycle-20261227
   workflow_dispatch:
 permissions:
   contents: read
