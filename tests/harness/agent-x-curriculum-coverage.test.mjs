@@ -156,3 +156,29 @@ test('a specified verse does not certify a different verse or extra range',()=>{
  const s=oralSource('We discussed John 5:19.');
  for(const ref of ['John 5:18','John 5:19–20','John chapter 5 verses 19 through 20'])assert.equal(orderedCoverage(s,[trace(['We discussed '+ref+'.'])]).confirmed,0);
 });
+
+// The original shared tracker drives the live position, including on Join;
+// full ordered coverage can still independently reveal a missing passage.
+test('restored position tracker uses newest version-bound cursor across all seven sessions',async()=>{
+ const {trackedResumeAnchor,formationParagraphNumber}=await import('../../server/ai/agent-x-curriculum-coverage.mjs');
+ const cases=[['introduction','a9c58445dc7912c475f9a0e9ce43a15bed36c5708f4498bc3ce698741f2223f6',36],['awaken','0d3335a7b1e6b98049ab648f4121655aa511c5534673e767c83e02788ca218e9',70],['see-yourself','9366aab7fb4a9bac37a84c8d8b86904b33d45dee0bbc12bda2fb934bea984915',116],['see-god','5b6e543b9085dd5a7f48c93ae3ab37c86582a9826905bf79cf241512c95aecb7',81],['become-first','d422bd6239e7a80af451751e3f0f9dc3a703724d4f1276841fffd3b89e0b798c',142],['become-second','d422bd6239e7a80af451751e3f0f9dc3a703724d4f1276841fffd3b89e0b798c',118],['join','e79c206668b85e206e3e911851ade253d931d6ca950c767da021a9a1a6cb5e2d',105]];
+ for(const [sessionKey,scriptVersion,length] of cases){
+  const s={sessionKey,scriptVersion,paragraphs:Array.from({length},(_,i)=>'Synthetic authored paragraph '+i+' must be delivered completely without omission or alteration.')};
+  const mk=(index,version=scriptVersion)=>[{kind:'curriculum_cursor',detail:{lesson:sessionKey,scriptVersion:version,index}}];
+  const r=trackedResumeAnchor(s,[mk(31,'stale'),mk(20),mk(29)]);
+  assert.equal(r.index,20);assert.equal(r.number,formationParagraphNumber(sessionKey,20));assert.equal(r.paragraph,s.paragraphs[20]);
+  assert.equal(orderedCoverage(s,[mk(20)]).confirmed,0);
+  assert.equal(trackedResumeAnchor(s,[]).index,requiredParagraphs(s)[0].index);
+  assert.equal(trackedResumeAnchor({...s,scriptVersion:'wrong'},[mk(20)]),null);
+ }
+});
+test('route uses shared tracking for start and recovery while transcript audit cannot force backward teaching',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const route=await readFile(new URL('../../app/api/agent-x/private/native-live-buffer-probe/route.ts',import.meta.url),'utf8');
+ const audit=route.slice(route.indexOf("if(b.action==='coverage_checkpoint')"),route.indexOf('let instruction=b.action'));
+ assert.match(audit,/orderedCoverage/);assert.doesNotMatch(audit,/appendNativeLiveBuffer|correctionAcknowledged/);
+ assert.match(route,/initialAnchor=trackedResumeAnchor\(participantState.source,traces\)/);
+ assert.match(route,/trackedResumeAnchor\(participantState.source,\[record.live_trace,\.\.\.previous\]\)/);
+ const finish=route.slice(route.indexOf("if(b.action==='complete')"),route.indexOf("if(b?.action==='prefill')"));
+ assert.match(finish,/recordingContextuallyReachedClosing/);assert.doesNotMatch(finish,/coverage_incomplete|orderedCoverage/);
+});

@@ -6,7 +6,7 @@ import {stripTypeScriptTypes} from 'node:module';
 import {createHmac,randomUUID} from 'node:crypto';
 import {formationPrefill,formationRecoveryInstruction,formationWelcomeInstruction} from '../../server/ai/agent-x-formation-prefill.mjs';
 import {releaseCurriculumInstruction} from '../../server/ai/agent-x-native-resume.mjs';
-import {numberedSessionParagraphs,orderedCoverage,requiredParagraphs} from '../../server/ai/agent-x-curriculum-coverage.mjs';
+import {numberedSessionParagraphs,orderedCoverage,requiredParagraphs,trackedResumeAnchor} from '../../server/ai/agent-x-curriculum-coverage.mjs';
 import {nativeLiveConfig,nativeLiveOffer,nativeLiveAnswer,configureParticipantSpeechWake} from '../../server/services/agent-x-native-live.mjs';
 import {makeProbeClaim,PROBE_GUARD_MS,PROBE_DURATION_MS} from '../../server/ai/agent-x-native-live-probe-watchdog.mjs';
 import {approvedClosingText} from '../../server/services/agent-x-native-completion.mjs';
@@ -29,7 +29,7 @@ async function captureParticipantStart(){
   connect:async()=>({query:async sql=>sql.includes('select state,live_trace')?{rows:[{state:'recording',live_trace:[],next_seq:1}]}:sql.includes('select created_at from')?{rowCount:1,rows:[{created_at:'2026-12-27T19:00:00Z'}]}:{rows:[]},release(){}})
  }};
  const state={kind:'ready',actorId:actor,source,checkpoint:{state:'active',revision:1},mode:'resume'};
- const deps={createHmac,randomUUID,formationPrefill,formationRecoveryInstruction,formationWelcomeInstruction,releaseCurriculumInstruction,numberedSessionParagraphs,orderedCoverage,requiredParagraphs,nativeLiveConfig,nativeLiveOffer,nativeLiveAnswer,configureParticipantSpeechWake,makeProbeClaim,PROBE_GUARD_MS,PROBE_DURATION_MS,approvedClosingText,HISTORY_BOUNDARY,SCRIPTURE_SCOPE_INSTRUCTION,
+ const deps={createHmac,randomUUID,formationPrefill,formationRecoveryInstruction,formationWelcomeInstruction,releaseCurriculumInstruction,numberedSessionParagraphs,orderedCoverage,requiredParagraphs,trackedResumeAnchor,nativeLiveConfig,nativeLiveOffer,nativeLiveAnswer,configureParticipantSpeechWake,makeProbeClaim,PROBE_GUARD_MS,PROBE_DURATION_MS,approvedClosingText,HISTORY_BOUNDARY,SCRIPTURE_SCOPE_INSTRUCTION,
   privatePilotConfig:async()=>config,verifiedPrivateActor:async()=>actor,requireActor:async()=>({id:actor,email:'participant@example.test'}),walkthroughEmailAllowed:()=>true,
   loadAgentXPilotSources:async()=>({sources:'fixture'}),resolveApprovedAgentXSession:()=>source,privatePracticeSkips:async()=>({allows:()=>false}),agentXSessions:[{key:lesson,practiceAfter:'24h'},{key:'become-second'}],inspectAgentXSession:async()=>state,openAgentXSession:async()=>state,
   postNativeLiveSession:async(_key,p)=>{payload=p;return new Response(JSON.stringify({session:{id:'live_fixture'},transport:{type:'webrtc',sdp:offer}}),{status:201})},

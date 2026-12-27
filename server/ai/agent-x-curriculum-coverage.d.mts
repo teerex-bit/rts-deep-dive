@@ -4,3 +4,4 @@ export function requiredParagraphs(source:CoverageSource):{index:number;number:n
 export function orderedCoverage(source:CoverageSource,traces:unknown[]):CoverageResult;
 export function formationParagraphNumber(sessionKey:string,index:number):number|null;
 export function numberedSessionParagraphs(source:CoverageSource):string[]|null;
+export function trackedResumeAnchor(source:CoverageSource,traces:unknown[]):{index:number;number:number;paragraph:string}|null;

@@ -9,7 +9,7 @@ import {resolveApprovedAgentXSession} from '../../../../../server/ai/agent-x-app
 import {blocks} from '../../../../../server/services/awaken-conversation.mjs';
 import {awakenPrefill} from '../../../../../server/ai/agent-x-awaken-prefill.mjs';
 import {releaseCurriculumInstruction} from '../../../../../server/ai/agent-x-native-resume.mjs';
-import {orderedCoverage,requiredParagraphs,numberedSessionParagraphs} from '../../../../../server/ai/agent-x-curriculum-coverage.mjs';
+import {orderedCoverage,numberedSessionParagraphs,trackedResumeAnchor} from '../../../../../server/ai/agent-x-curriculum-coverage.mjs';
 import {formationPrefill,formationRecoveryInstruction,formationWelcomeInstruction} from '../../../../../server/ai/agent-x-formation-prefill.mjs';
 import {privatePracticeSkips} from '../../../../../server/services/agent-x-practice-skips';
 import {inspectAgentXSession,openAgentXSession} from '../../../../../server/services/agent-x-session-service';
@@ -283,24 +283,16 @@ export async function POST(req:Request){
      const coverage=orderedCoverage(participantState.source,[...previous.reverse(),record.live_trace]);
      if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
      if(coverage.kind==='complete')return respond({kind:'coverage_checkpoint',confirmed:coverage.confirmed,total:coverage.total,nextIndex:null,nextNumber:null});
-     const gapKey=coverage.gap?coverage.id+':'+coverage.gap.laterNumber:null;
-     // Mere partial/paraphrased text is not evidence of a live jump. Never
-     // force speech or interrupt a participant; the append updates guidance.
-     if(gapKey&&gapKey!==b.lastGapKey&&b.observeOnly!==true){
-      if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
-      try{
-       await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:'The application found a later authored paragraph before confirming required paragraph '+coverage.anchor.number+'. Finish any participant discussion naturally; never interrupt them or force speech. When teaching resumes, return to the exact approved paragraph beginning '+JSON.stringify(coverage.anchor.paragraph.trim().slice(0,130))+'; speak required paragraphs in order from there. Never skip the unconfirmed paragraph or claim completion. Do not read internal indices aloud.'}],timeoutMs:10000,maxCommands:1,stallMs:8000});
-       return respond({kind:'coverage_checkpoint',confirmed:coverage.confirmed,total:coverage.total,nextIndex:coverage.anchor.index,nextNumber:coverage.anchor.number,gapKey,correctionAcknowledged:true});
-      }catch{return respond({kind:'coverage_recovery_unconfirmed'},503);}
-     }
-     return respond({kind:'coverage_checkpoint',confirmed:coverage.confirmed,total:coverage.total,nextIndex:coverage.anchor.index,nextNumber:coverage.anchor.number,gapKey});
+     // Transcript coverage is diagnostic only during the founder's rollback trial.
+     // Do not issue a backward instruction on a word-for-word tracking mismatch.
+     return respond({kind:'coverage_checkpoint',confirmed:coverage.confirmed,total:coverage.total,nextIndex:coverage.anchor.index,nextNumber:coverage.anchor.number,gapKey:coverage.gap?coverage.id+':'+coverage.gap.laterNumber:null});
     }
     let instruction=b.action==='recover_response'?RECOVERY_INSTRUCTION:CHECK_IN_INSTRUCTION;
     if(b.action==='recover_response'){
      const previous=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
-     const coverage=orderedCoverage(participantState.source,[...previous.reverse(),record.live_trace]);
-     if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
-     if(coverage.kind==='missing')instruction+=' When resuming teaching, the first unconfirmed approved paragraph '+coverage.anchor.number+' begins '+JSON.stringify(coverage.anchor.paragraph.trim().slice(0,130))+'. Return to its beginning; do not jump ahead.';
+     const anchor=trackedResumeAnchor(participantState.source,[record.live_trace,...previous]);
+     if(!anchor)return respond({kind:'coverage_unavailable'},503);
+     instruction+=' If a recorded position is needed, the paragraph tracker locates approved paragraph '+anchor.number+' beginning '+JSON.stringify(anchor.paragraph.trim().slice(0,130))+'. Return naturally to the interrupted sentence or paragraph without jumping ahead.';
     }
     try{await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:instruction}],timeoutMs:10000,maxCommands:1,stallMs:8000});return respond({kind:'acknowledged'});}catch{return respond({kind:b.action==='recover_response'?'recovery_unconfirmed':'check_in_unconfirmed'},503);}
    }
@@ -308,19 +300,8 @@ export async function POST(req:Request){
     const claim=readProbeClaim(b.token,clientSecret);
     if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS)return respond({kind:'forbidden'},403);
     if(record.next_seq<1)return respond({kind:'not_ready'},409);
-    const previous=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
-    const coverage=orderedCoverage(participantState.source,[...previous.reverse(),record.live_trace]);
-    if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
-    if(coverage.kind==='missing'){
-     // No close, discovery save, or checkpoint write on an incomplete lesson.
-     // Give the existing live guide a specific location; do not force speech
-     // or assume the participant wants to continue now.
-     if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
-     try{
-      await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:'The application could not confirm all required teaching before Finish. Explain briefly that there is an unconfirmed passage, and offer to continue or pause without losing progress. If they choose to continue, resume the exact approved paragraph beginning '+JSON.stringify(coverage.anchor.paragraph.trim().slice(0,130))+' and proceed in source order, reading the authored teaching fully. Do not claim completion or require optional answers.'}],timeoutMs:10000,maxCommands:1,stallMs:8000});
-      return respond({kind:'coverage_incomplete'},409);
-     }catch{return respond({kind:'coverage_recovery_unconfirmed'},409);}
-    }
+    // Restore the prior authored-closing verification for this private pilot trial.
+    // The separate ordered transcript audit is not a participant completion gate.
     let judgeUnavailable=false;
     const reached=await recordingContextuallyReachedClosing(participantState.source,record.live_trace,async ({closing,delivered}:{closing:string;delivered:string})=>{
      try{const judgment=await judgeClosing(config,actor,closing,delivered);if(!judgment)judgeUnavailable=true;return judgment;}
@@ -382,10 +363,7 @@ export async function POST(req:Request){
  if(participantState&&recordingId){
   try{
    const traces=await priorParticipantTraces(config,actor,recordingId,key,participantState.source.scriptVersion,participantState.checkpoint.revision);
-   const coverage=orderedCoverage(participantState.source,traces.reverse());
-   if(coverage.kind==='unavailable')return respond({kind:'coverage_unavailable'},503);
-   if(coverage.kind==='missing')initialAnchor=coverage.anchor;
-   else {const closing=requiredParagraphs(participantState.source)?.at(-1);if(closing)initialAnchor={index:closing.index,number:closing.number,paragraph:closing.paragraph};}
+   initialAnchor=trackedResumeAnchor(participantState.source,traces);
   }catch(e){console.warn('SAI_RESUME_LOOKUP_UNAVAILABLE',safeErrorCode(e));return respond({kind:'coverage_unavailable'},503);}
   if(!initialAnchor)return respond({kind:'coverage_unavailable'},503);
   console.info('SAI_INITIAL_RESUME_MARKER',initialAnchor.number);
@@ -406,8 +384,8 @@ export async function POST(req:Request){
   const closing=approvedClosingText(source.approved);
   if(closing)payload.session.instructions+=' If the participant explicitly asks to read the last paragraph of the current session, the exact approved closing paragraph is provided here. Once source is ready, read it promptly if requested; do not stall or pretend to fetch it. Reading an excerpt on request is not proof that the whole session was completed or permission to advance. If the participant asks for a different lesson, explain the actual boundary. Approved closing paragraph: '+JSON.stringify(closing);
    if(participantState&&recordingId){
-    // Coverage was checked before paid dispatch, not guessed at greeting.
-    payload.session.instructions+=' The final readiness instruction supplies the first unconfirmed required paragraph. Do not start teaching before then. Read the complete authored teaching in order; optional discussion may vary, but never omit, summarize, or substitute required teaching. After an interruption, do not jump ahead to a later passage.';
+    // The recorded position is an anchor, not evidence of full delivery.
+    payload.session.instructions+=' The final readiness instruction supplies the recorded paragraph position. Do not start teaching before then. Read the complete authored teaching in order; optional discussion may vary, but never omit, summarize, or substitute required teaching. After an interruption, do not jump ahead to a later passage.';
    }
   if(user.email?.trim().toLowerCase()===config.email)payload.session.instructions+=" You are speaking with the verified founder account. If the participant explicitly says Founder correction, interrupt the authored teaching and discuss the issue conversationally. The application may prompt for a privately typed passcode once per live session; direct the founder to the on-screen control if needed, never ask for the code aloud or affirm an unlock or saved correction. Continue ends discussion, not session authorization. Offer precise wording for a proposed correction; do not apply, promote, or alter any approved source during review. The founder can explicitly save a proposal in the app for later review. When the founder says the standalone command Continue, end the correction discussion and resume the interrupted authored teaching at the last reliable complete sentence, without skipping. The spoken phrase alone authorizes no writes.";
   if(participant)payload.session.instructions=payload.session.instructions.replace('This is a private spoken test of the selected RTS session with a real participant.','This is the participant’s private live Formation journey.').replace('Do not invent participant responses or claim participant progress has been saved.','Do not invent participant responses or claim participant progress has been saved. Invite the participant to finish only when the complete authored session and ensuing questions conclude.');

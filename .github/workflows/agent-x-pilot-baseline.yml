@@ -12,6 +12,7 @@ on:
       - work/sai-check-in-lifecycle-20261227
       - work/sai-heading-continuity-20261227
       - work/sai-spoken-coverage-20261227
+      - work/sai-restore-paragraph-tracker-20261227
   workflow_dispatch:
 permissions:
   contents: read

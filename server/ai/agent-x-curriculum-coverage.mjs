@@ -1,3 +1,4 @@
+import {storedCurriculumAnchor,recoverResumeParagraph} from './agent-x-native-resume.mjs';
 // Server only. A version-bound index identifies an authored paragraph. These
 // reviewed exclusions are structural text, Scripture reference headings
 // (spoken reference policy remains separate), optional reflection/check-ins,
@@ -156,3 +157,14 @@ export function orderedCoverage(source,traces){
 
 
 
+
+// Restore the pre-coverage tracker for participant continuity. The supplied traces
+// are newest first, exactly as the previous participant route used them. A
+// position is not proof of full delivery. Coverage remains available for audit.
+export function trackedResumeAnchor(source,traces){
+ const required=requiredParagraphs(source);
+ if(!required||!Array.isArray(traces))return null;
+ const prior=storedCurriculumAnchor(source.paragraphs,source.sessionKey,source.scriptVersion,traces)??recoverResumeParagraph(source.paragraphs,source.sessionKey,traces);
+ const anchor=prior??required[0];
+ return {index:anchor.index,number:formationParagraphNumber(source.sessionKey,anchor.index),paragraph:anchor.paragraph};
+}
