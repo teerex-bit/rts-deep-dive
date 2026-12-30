@@ -1,4 +1,5 @@
 import {createHmac,randomUUID} from 'node:crypto';
+import {readSpeakingPace,saveSpeakingPace,speakingPaceInstruction,validateSpeakingPace} from '../../../../../server/services/sai-speaking-pace.mjs';
 import {openFounderSession,closeFounderSession} from '../../../../../server/services/founder-review-session';
 import {waitUntil} from '@vercel/functions';
 import WebSocket from 'ws';
@@ -211,6 +212,10 @@ export async function POST(req:Request){
  if(!actor)return respond({kind:'authentication_required'},401);
  const user=await requireActor();
  if(user.id!==actor||!walkthroughEmailAllowed(config,user.email))return respond({kind:'authentication_required'},401);
+ if(b?.action==='get_speaking_pace'){
+  if(b.participant!==true)return respond({kind:'forbidden'},403);
+  try{return respond({kind:'acknowledged',pace:await readSpeakingPace(config.database,actor)});}catch{return respond({kind:'pace_unconfirmed'},503);}
+ }
  if(b?.action==='verify_source'){
   if(user.email?.trim().toLowerCase()!==config.email)return respond({kind:'forbidden'},403);
   let source:Awaited<ReturnType<typeof readSession>>;
@@ -235,7 +240,7 @@ export async function POST(req:Request){
  let participantState:Extract<Awaited<ReturnType<typeof openAgentXSession>>,{kind:'ready'}>|undefined;
  let recordingId:string|undefined;
  if(participant){
-  if(!['start','prefill','close','complete','check_in','recover_response','scripture_reference','history_context','coverage_checkpoint'].includes(b.action)||b.verification===true||typeof b.recordingId!=='string'||!uuid.test(b.recordingId))return respond({kind:'invalid_input'},400);
+  if(!['start','prefill','close','complete','check_in','recover_response','scripture_reference','history_context','coverage_checkpoint','speaking_pace'].includes(b.action)||b.verification===true||typeof b.recordingId!=='string'||!uuid.test(b.recordingId))return respond({kind:'invalid_input'},400);
   recordingId=b.recordingId;
   try{
    sources=(await loadAgentXPilotSources(config.database)).sources;
@@ -254,9 +259,18 @@ export async function POST(req:Request){
     participantState={...inspected,checkpoint:inspected.checkpoint};
    }
    clientSecret=secret(config,'participant:'+key+':'+participantState.source.scriptVersion+':'+participantState.checkpoint.revision+':'+recordingId);
-   if(b.action==='check_in'||b.action==='recover_response'||b.action==='scripture_reference'||b.action==='history_context'||b.action==='coverage_checkpoint'){
+   if(b.action==='check_in'||b.action==='recover_response'||b.action==='scripture_reference'||b.action==='history_context'||b.action==='coverage_checkpoint'||b.action==='speaking_pace'){
     const claim=readProbeClaim(b.token,clientSecret);
     if(!claim||claim.actorId!==actor||Date.now()>claim.startedAt+PROBE_DURATION_MS||(b.action==='check_in'&&Date.now()-claim.startedAt<180000))return respond({kind:'forbidden'},403);
+    if(b.action==='speaking_pace'){
+     let pace:number;try{pace=validateSpeakingPace(b.pace)}catch{return respond({kind:'invalid_input'},400);}
+     if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
+     try{
+      await appendNativeLiveBuffer(claim.sessionId,{connect:id=>nativeLiveSidebandTransport(id,config.apiKey,WebSocket),commands:[{type:'session.instructions.append',delegation_id:null,content:speakingPaceInstruction(pace)}],timeoutMs:10000,maxCommands:1,stallMs:8000});
+      await saveSpeakingPace(config.database,actor,pace);
+      return respond({kind:'acknowledged',pace});
+     }catch{return respond({kind:'pace_unconfirmed'},503);}
+    }
     if(b.action==='history_context'){
      if(!historyReleaseReady(record.live_trace,key))return respond({kind:'not_ready'},409);
      if(await verifiedPrivateActor(config)!==actor)return respond({kind:'authentication_required'},401);
@@ -380,7 +394,10 @@ export async function POST(req:Request){
   payload.session.instructions='You are SAI [Sai], the live RTS formation guide. Say your name only as Sai (one syllable, rhymes with sigh); never spell the letters aloud or read the bracketed cue separately. This is a private spoken test of the selected RTS session with a real participant. Speak warmly and naturally in English; do not switch languages unless explicitly requested. Give the required greeting and allow questions. Wait for the final readiness instruction before authored teaching. Never supply or imagine a participant response. Wait for the complete approved session source to be supplied by the authenticated server. Until the server confirms readiness, do not begin teaching. Once the source is ready and welcome/questions conclude, lead: ask if ready once, then begin teaching immediately on any clear natural assent (yes, okay, go ahead, sure, ready or similar); never merely acknowledge assent or wait for another command. Honor no, pauses and questions. Follow the approved source and its check-ins and practice boundary. Do not invent participant responses or claim participant progress has been saved.';
   const next=agentXSessions[agentXSessions.findIndex(s=>s.key===key)+1]?.key??null;
   payload.session.instructions+=' '+formationRecoveryInstruction(key,next,selected.practiceAfter)+' '+HISTORY_BOUNDARY;
-  if(participant)payload.session.instructions+=' '+SCRIPTURE_SCOPE_INSTRUCTION;
+  if(participant){
+   payload.session.instructions+=' '+SCRIPTURE_SCOPE_INSTRUCTION;
+   try{payload.session.instructions+=' '+speakingPaceInstruction(await readSpeakingPace(config.database,actor));}catch{console.warn('SAI speaking preference unavailable; using natural pace');}
+  }
   const closing=approvedClosingText(source.approved);
   if(closing)payload.session.instructions+=' If the participant explicitly asks to read the last paragraph of the current session, the exact approved closing paragraph is provided here. Once source is ready, read it promptly if requested; do not stall or pretend to fetch it. Reading an excerpt on request is not proof that the whole session was completed or permission to advance. If the participant asks for a different lesson, explain the actual boundary. Approved closing paragraph: '+JSON.stringify(closing);
    if(participantState&&recordingId){
