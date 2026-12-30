@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
+import {SpeakingPaceControl} from '../../../components/agent-x/SpeakingPaceControl';
 import {FounderReview} from './FounderReview';
 import {createScriptureObserver} from '../../../server/services/agent-x-scripture-request.mjs';
 import {createHistoryRelease} from '../../../server/services/agent-x-native-history.mjs';
@@ -15,6 +16,13 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
  const audio=useRef<HTMLAudioElement>(null),handle=useRef<Handle|null>(null),peer=useRef<RTCPeerConnection|null>(null),mic=useRef<MediaStream|null>(null),ctx=useRef<AudioContext|null>(null),rec=useRef<MediaRecorder|null>(null);
  const token=useRef(''),guardToken=useRef(''),startTime=useRef(0),timer=useRef<number|null>(null),parts=useRef<Blob[]>([]),entries=useRef<{seconds:number;kind:string;detail:unknown;startMs?:number;endMs?:number}[]>([]),remote=useRef(false),closed=useRef(false),closing=useRef(false),mounted=useRef(true);
  const openingTimer=useRef<number|null>(null),openingAudio=useRef<AudioBufferSourceNode|null>(null),openingSpeaker=useRef<GainNode|null>(null),closeInFlight=useRef(false);
+ const [speakingPace,setSpeakingPace]=useState(100),[paceNotice,setPaceNotice]=useState('');
+ useEffect(()=>{if(!participant)return;let active=true;void request('get_speaking_pace').then(result=>{if(active)setSpeakingPace(result.pace)}).catch(()=>{if(active)setPaceNotice('Saved speed is unavailable. You can set it again.');});return()=>{active=false};},[participant,lesson]);
+ async function changeSpeakingPace(pace:number){
+  setPaceNotice('');
+  try{const result=await request('speaking_pace',{token:token.current,pace});if(result.kind!=='acknowledged'||result.pace!==pace)throw Error('unconfirmed');setSpeakingPace(result.pace);setPaceNotice('Speed setting applied.');}
+  catch{setPaceNotice('Speed change could not be confirmed. Please try again.');}
+ }
  const [busy,setBusy]=useState(false),[status,setStatus]=useState('Not started'),[logs,setLogs]=useState<string[]>([]),[elapsed,setElapsed]=useState(0),[recording,setRecording]=useState(''),[transcript,setTranscript]=useState(''),[ready,setReady]=useState(false);
  const responseDeadline=useRef(createResponseDeadline()),[responseDelayed,setResponseDelayed]=useState(false),[recoveryPending,setRecoveryPending]=useState(false);
  const [speakerMuted,setSpeakerMuted]=useState(false),[guideText,setGuideText]=useState(''),[guidePage,setGuidePage]=useState(''),[founderIntent,setFounderIntent]=useState(false);
@@ -291,6 +299,8 @@ export function BufferProbe({trustedOrigin,ownerKey,lesson,label,operator,partic
   {guidePage&&<div className="sai-live-text" role="region" aria-label="Current spoken passage">{guidePage}</div>}
   {ready&&responseDelayed&&<div role="alert"><p>{RECOVERY_MESSAGE}</p><button type="button" disabled={recoveryPending} onClick={()=>void continueAfterDelay()}>{recoveryPending?'Requesting continuation…':'Continue lesson'}</button></div>}
   {ready&&<button type="button" aria-pressed={speakerMuted} onClick={toggleSpeaker}>{speakerMuted?'Unmute SAI':'Mute SAI'}</button>}
+  {ready&&<SpeakingPaceControl pace={speakingPace} disabled={!prefilled||completionPending} onCommit={changeSpeakingPace}/>}
+  {ready&&paceNotice&&<p role="status">{paceNotice}</p>}
   {founder&&founderScope&&<FounderReview key={founderScope.session} active={founderIntent&&ready} lesson={lesson} guideText={guideText} close={()=>setReview(false)} {...founderScope}/>}
   {ready&&<div className="sai-participant-actions"><button className="sai-participant-primary" disabled={!prefilled||completionPending} onClick={()=>void completeParticipant()}>Finish session</button><button disabled={completionPending} onClick={end}>Pause and return later</button></div>}
   {completionNotice&&<p role="status">{completionNotice}</p>}
